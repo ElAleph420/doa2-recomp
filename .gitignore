@@ -1,0 +1,21 @@
+# Datos del juego: NUNCA se suben
+/game/
+/extracted/
+*.[iI][sS][oO]
+*.[bB][iI][nN]
+*.[iI][rR][xX]
+*.[iI][mM][gG]
+*.[eE][lL][fF]
+*.[cC][nN][fF]
+*.part[0-9]*
+SCES_*
+SLUS_*
+# Codigo C++ generado a partir del juego: tampoco
+/generated/
+# Compilacion y entorno
+/build/
+/third_party/PS2Recomp/
+.vs/
+.vscode/
+__pycache__/
+*.log
