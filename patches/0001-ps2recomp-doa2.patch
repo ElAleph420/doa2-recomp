@@ -271,28 +271,10 @@ index 25cd85d..c04b357 100644
      void sceCdSync(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime);
      void sceCdGetError(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime);
 diff --git a/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp b/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp
-index f42ccda..eef9a46 100644
+index f42ccda..a3b36ee 100644
 --- a/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp
 +++ b/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp
-@@ -1714,6 +1714,17 @@ void GSCpuBackend::Reset()
-     ResetNow();
- }
- 
-+#include <unistd.h>
-+extern int g_dbgPath; extern unsigned g_dbgSeq;
-+static void dbgPrim(const GSPrimitiveBatch &b)
-+{
-+    static int left=0; static unsigned c=0;
-+    if(left==0){ if(access("/tmp/gstrace",F_OK)==0){unlink("/tmp/gstrace");left=6000;} else return; }
-+    --left; const auto&x=b.state.context; FILE*f=fopen("/tmp/gs.txt","a"); 
-+    fprintf(f,"P%d #%u T%d tme%d abe%d fst%d iip%d fbp=%x fbw=%u psm=%x msk=%x z=%x/%d sc=%u-%u,%u-%u of=%u,%u test=%llx al=%llx tb=%x/%x/%u %dx%d |",g_dbgPath,g_dbgSeq,(int)b.state.prim.type,b.state.prim.tme,b.state.prim.abe,b.state.prim.fst,b.state.prim.iip,x.frame.fbp,x.frame.fbw,x.frame.psm,x.frame.fbmsk,x.zbuf.zbp,(int)x.zbuf.zmask,x.scissor.x0,x.scissor.x1,x.scissor.y0,x.scissor.y1,x.xyoffset.ofx>>4,x.xyoffset.ofy>>4,(unsigned long long)x.test,(unsigned long long)x.alpha,x.tex0.tbp0,x.tex0.psm,x.tex0.tbw,b.state.textureWidth,b.state.textureHeight);
-+    for(int i=0;i<b.vertexCount;i++){auto&v=b.vertices[i];fprintf(f," (%.1f,%.1f,%.0f %02x%02x%02x%02x uv%u,%u st%.3f,%.3f,%.3f)",v.x-(x.xyoffset.ofx/16.f),v.y-(x.xyoffset.ofy/16.f),v.z,v.r,v.g,v.b,v.a,v.u>>4,v.v>>4,v.s,v.t,v.q);}
-+    fprintf(f,"\n");fclose(f);
-+}
- void GSCpuBackend::Submit(const GSPrimitiveBatch &batch)
- {
-     if (!m_async)
-@@ -4252,7 +4263,9 @@ PresentationFrame GSCpuBackend::PresentFromLocalMemory(const GSPresentationReque
+@@ -4252,7 +4252,9 @@ PresentationFrame GSCpuBackend::PresentFromLocalMemory(const GSPresentationReque
      // In interlaced field mode (SMODE2 INT=1, FFMD=0) each field reads alternate lines of the same
      // full-height buffer and a TV shows both, so the host presents the whole buffer instead of
      // line-doubling one field, which halved the vertical resolution.
@@ -303,7 +285,7 @@ index f42ccda..eef9a46 100644
      const GSFrameReg displayFrame1 = decodeDisplayFrame(request.dispfb1);
      const GSFrameReg displayFrame2 = decodeDisplayFrame(request.dispfb2);
      const GSDisplayReadOrigin origin1 = decodeDisplayReadOrigin(request.dispfb1);
-@@ -4260,6 +4273,11 @@ PresentationFrame GSCpuBackend::PresentFromLocalMemory(const GSPresentationReque
+@@ -4260,6 +4262,11 @@ PresentationFrame GSCpuBackend::PresentFromLocalMemory(const GSPresentationReque
      uint32_t width1 = 0u, height1 = 0u, width2 = 0u, height2 = 0u;
      decodeDisplaySize(request.display1, width1, height1);
      decodeDisplaySize(request.display2, width2, height2);
