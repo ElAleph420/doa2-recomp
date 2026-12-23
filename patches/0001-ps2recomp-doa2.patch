@@ -1245,10 +1245,13 @@ index 6974254..fd5f65e 100644
          case 0x1E: // MULAi
 diff --git a/ps2xRuntime/src/lib/vu/ps2_vu_jit.cpp b/ps2xRuntime/src/lib/vu/ps2_vu_jit.cpp
 new file mode 100644
-index 0000000..8d33972
+index 0000000..8f29d5a
 --- /dev/null
 +++ b/ps2xRuntime/src/lib/vu/ps2_vu_jit.cpp
-@@ -0,0 +1,1534 @@
+@@ -0,0 +1,1537 @@
++#ifndef NOMINMAX
++#define NOMINMAX // Xbyak includes windows.h.
++#endif
 +#include "ps2_vu_jit.h"
 +
 +#include "ps2_vu1_detail.h"
