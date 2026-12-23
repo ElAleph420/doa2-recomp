@@ -47,11 +47,171 @@ index 8589e09..3000905 100644
              {
                  if (imageHandle == 0u)
                      imageHandle = host.openHostFile(imagePath);
+diff --git a/ps2xRecomp/src/lib/vu_translation_helpers.cpp b/ps2xRecomp/src/lib/vu_translation_helpers.cpp
+index 9c734d8..ebb732f 100644
+--- a/ps2xRecomp/src/lib/vu_translation_helpers.cpp
++++ b/ps2xRecomp/src/lib/vu_translation_helpers.cpp
+@@ -75,21 +75,23 @@ namespace ps2recomp
+         uint8_t fs_reg = inst.rd;
+         uint8_t ft_reg = inst.rt;
+ 
+-        return fmt::format("{{ float fs = _mm_cvtss_f32(_mm_shuffle_ps(ctx->vu0_vf[{}], ctx->vu0_vf[{}], _MM_SHUFFLE(0,0,0,{}))); float ft = _mm_cvtss_f32(_mm_shuffle_ps(ctx->vu0_vf[{}], ctx->vu0_vf[{}], _MM_SHUFFLE(0,0,0,{}))); ctx->vu0_q = (ft != 0.0f) ? (fs / ft) : 0.0f; }}", fs_reg, fs_reg, fsf, ft_reg, ft_reg, ftf);
++        return fmt::format("{{ float fs = _mm_cvtss_f32(_mm_shuffle_ps(ctx->vu0_vf[{}], ctx->vu0_vf[{}], _MM_SHUFFLE(0,0,0,{}))); float ft = _mm_cvtss_f32(_mm_shuffle_ps(ctx->vu0_vf[{}], ctx->vu0_vf[{}], _MM_SHUFFLE(0,0,0,{}))); ctx->vu0_q = ps2_vu_div(fs, ft); }}", fs_reg, fs_reg, fsf, ft_reg, ft_reg, ftf);
+     }
+ 
+     std::string CodeGenerator::translateVU_VSQRT(const Instruction &inst)
+     {
+         uint8_t ftf = inst.vectorInfo.ftf;
+         uint8_t ft_reg = inst.rt;
+-        return fmt::format("{{ float ft = _mm_cvtss_f32(_mm_shuffle_ps(ctx->vu0_vf[{}], ctx->vu0_vf[{}], _MM_SHUFFLE(0,0,0,{}))); ctx->vu0_q = sqrtf(std::max(0.0f, ft)); }}", ft_reg, ft_reg, ftf);
++        return fmt::format("{{ float ft = _mm_cvtss_f32(_mm_shuffle_ps(ctx->vu0_vf[{}], ctx->vu0_vf[{}], _MM_SHUFFLE(0,0,0,{}))); ctx->vu0_q = sqrtf(std::fabs(ft)); }}", ft_reg, ft_reg, ftf);
+     }
+ 
+     std::string CodeGenerator::translateVU_VRSQRT(const Instruction &inst)
+     {
+         uint8_t ftf = inst.vectorInfo.ftf;
++        uint8_t fsf = inst.vectorInfo.fsf;
++        uint8_t fs_reg = inst.rd;
+         uint8_t ft_reg = inst.rt;
+-        return fmt::format("{{ float ft = _mm_cvtss_f32(_mm_shuffle_ps(ctx->vu0_vf[{}], ctx->vu0_vf[{}], _MM_SHUFFLE(0,0,0,{}))); ctx->vu0_q = (ft > 0.0f) ? (1.0f / sqrtf(ft)) : 0.0f; }}", ft_reg, ft_reg, ftf);
++        return fmt::format("{{ float fs = _mm_cvtss_f32(_mm_shuffle_ps(ctx->vu0_vf[{}], ctx->vu0_vf[{}], _MM_SHUFFLE(0,0,0,{}))); float ft = _mm_cvtss_f32(_mm_shuffle_ps(ctx->vu0_vf[{}], ctx->vu0_vf[{}], _MM_SHUFFLE(0,0,0,{}))); ctx->vu0_q = ps2_vu_rsqrt(fs, ft); }}", fs_reg, fs_reg, fsf, ft_reg, ft_reg, ftf);
+     }
+ 
+     std::string CodeGenerator::translateVU_VMTIR(const Instruction &inst)
+@@ -113,12 +115,21 @@ namespace ps2recomp
+ 
+     std::string CodeGenerator::translateVU_VILWR(const Instruction &inst)
+     {
+-        return fmt::format("{{ uint32_t addr = (uint32_t)(ctx->vi[{}] << 2) & 0x3FFC; ctx->vi[{}] = static_cast<uint16_t>(READ32(addr)); }}", inst.rd, inst.rt); // VILWR.<f> vit, (vis)
++        const uint8_t mask = inst.vectorInfo.vectorField;
++        const int lane = (mask & 0x8) ? 0 : (mask & 0x4) ? 1 : (mask & 0x2) ? 2 : 3;
++        return fmt::format("{{ uint16_t value; std::memcpy(&value, runtime->memory().getVU0Data() + ((static_cast<uint32_t>(ctx->vi[{}]) << 4) & 0xFF0u) + {}u, sizeof(value)); ctx->vi[{}] = value; }}", inst.rd, lane * 4, inst.rt); // VILWR.<f> vit, (vis)
+     }
+ 
+     std::string CodeGenerator::translateVU_VISWR(const Instruction &inst)
+     {
+-        return fmt::format("{{ uint32_t addr = (uint32_t)(ctx->vi[{}] << 2) & 0x3FFC; WRITE32(addr, (uint32_t)ctx->vi[{}]); }}", inst.rd, inst.rt); // VISWR.<f> vit, (vis)
++        const uint8_t mask = inst.vectorInfo.vectorField;
++        std::string stores;
++        for (int lane = 0; lane < 4; ++lane)
++        {
++            if (mask & (0x8 >> lane))
++                stores += fmt::format("std::memcpy(target + {}u, &value, sizeof(value)); ", lane * 4);
++        }
++        return fmt::format("{{ const uint32_t value = static_cast<uint16_t>(ctx->vi[{}]); uint8_t *target = runtime->memory().getVU0Data() + ((static_cast<uint32_t>(ctx->vi[{}]) << 4) & 0xFF0u); {}}}", inst.rt, inst.rd, stores); // VISWR.<f> vit, (vis)
+     }
+ 
+     std::string CodeGenerator::translateVU_VIADD(const Instruction &inst)
+@@ -771,7 +782,7 @@ namespace ps2recomp
+         uint8_t vis = inst.rd;
+         uint8_t dest_mask = inst.vectorInfo.vectorField;
+         return fmt::format("{{ uint32_t addr = ((uint32_t)(ctx->vi[{}] & 0x3FF)) << 4; "
+-                           "__m128 res = _mm_castsi128_ps(READ128(addr)); "
++                           "__m128 res = _mm_castsi128_ps(_mm_loadu_si128(reinterpret_cast<const __m128i *>(runtime->memory().getVU0Data() + (addr & 0xFF0u)))); "
+                            "__m128i mask = _mm_set_epi32({}, {}, {}, {}); "
+                            "ctx->vu0_vf[{}] = _mm_blendv_ps(ctx->vu0_vf[{}], res, _mm_castsi128_ps(mask)); "
+                            "ctx->vi[{}] = (ctx->vi[{}] + 1) & 0x3FF; }}",
+@@ -787,9 +798,9 @@ namespace ps2recomp
+         uint8_t vis = inst.rd;
+         uint8_t dest_mask = inst.vectorInfo.vectorField;
+         return fmt::format("{{ uint32_t addr = ((uint32_t)(ctx->vi[{}] & 0x3FF)) << 4; "
+-                           "__m128i old_val = READ128(addr); "
++                           "__m128i old_val = _mm_loadu_si128(reinterpret_cast<const __m128i *>(runtime->memory().getVU0Data() + (addr & 0xFF0u))); "
+                            "__m128 res = _mm_blendv_ps(_mm_castsi128_ps(old_val), ctx->vu0_vf[{}], _mm_castsi128_ps(_mm_set_epi32({}, {}, {}, {}))); "
+-                           "WRITE128(addr, _mm_castps_si128(res)); "
++                           "_mm_storeu_si128(reinterpret_cast<__m128i *>(runtime->memory().getVU0Data() + (addr & 0xFF0u)), _mm_castps_si128(res)); "
+                            "ctx->vi[{}] = (ctx->vi[{}] + 1) & 0x3FF; }}",
+                            vis,
+                            inst.rt,
+@@ -804,7 +815,7 @@ namespace ps2recomp
+         uint8_t dest_mask = inst.vectorInfo.vectorField;
+         return fmt::format("{{ ctx->vi[{}] = (ctx->vi[{}] - 1) & 0x3FF; "
+                            "uint32_t addr = ((uint32_t)(ctx->vi[{}] & 0x3FF)) << 4; "
+-                           "__m128 res = _mm_castsi128_ps(READ128(addr)); "
++                           "__m128 res = _mm_castsi128_ps(_mm_loadu_si128(reinterpret_cast<const __m128i *>(runtime->memory().getVU0Data() + (addr & 0xFF0u)))); "
+                            "__m128i mask = _mm_set_epi32({}, {}, {}, {}); "
+                            "ctx->vu0_vf[{}] = _mm_blendv_ps(ctx->vu0_vf[{}], res, _mm_castsi128_ps(mask)); }}",
+                            vis, vis,
+@@ -820,9 +831,9 @@ namespace ps2recomp
+         uint8_t dest_mask = inst.vectorInfo.vectorField;
+         return fmt::format("{{ ctx->vi[{}] = (ctx->vi[{}] - 1) & 0x3FF; "
+                            "uint32_t addr = ((uint32_t)(ctx->vi[{}] & 0x3FF)) << 4; "
+-                           "__m128i old_val = READ128(addr); "
++                           "__m128i old_val = _mm_loadu_si128(reinterpret_cast<const __m128i *>(runtime->memory().getVU0Data() + (addr & 0xFF0u))); "
+                            "__m128 res = _mm_blendv_ps(_mm_castsi128_ps(old_val), ctx->vu0_vf[{}], _mm_castsi128_ps(_mm_set_epi32({}, {}, {}, {}))); "
+-                           "WRITE128(addr, _mm_castps_si128(res)); }}",
++                           "_mm_storeu_si128(reinterpret_cast<__m128i *>(runtime->memory().getVU0Data() + (addr & 0xFF0u)), _mm_castps_si128(res)); }}",
+                            vis, vis,
+                            vis,
+                            inst.rt,
+diff --git a/ps2xRuntime/include/ps2_runtime_macros.h b/ps2xRuntime/include/ps2_runtime_macros.h
+index 9d859db..70f3ce9 100644
+--- a/ps2xRuntime/include/ps2_runtime_macros.h
++++ b/ps2xRuntime/include/ps2_runtime_macros.h
+@@ -989,7 +989,16 @@ inline void ps2_pmthl_lw(Ctx *ctx, __m128i value)
+ #define FPU_FLOOR_W_S(a) ((int32_t)floorf((float)(a)))
+ #define FPU_CVT_S_W(a) ps2_cvt_s_w((int32_t)(a))
+ #define FPU_CVT_S_L(a) ((float)(int64_t)(a))
+-#define FPU_CVT_W_S(a) ((int32_t)nearbyintf((float)(a)))
++// The EE FPU has no rounding modes: CVT.W.S always truncates and saturates out-of-range values.
++inline int32_t ps2_cvt_w_s(float value)
++{
++    uint32_t bits;
++    std::memcpy(&bits, &value, sizeof(bits));
++    if ((bits & 0x7F800000u) >= 0x4F000000u)
++        return (bits & 0x80000000u) ? INT32_MIN : INT32_MAX;
++    return static_cast<int32_t>(value);
++}
++#define FPU_CVT_W_S(a) ps2_cvt_w_s((float)(a))
+ #define FPU_CVT_L_S(a) ((int64_t)(float)(a))
+ #define FPU_C_F_S(a, b) (0)
+ #define FPU_C_UN_S(a, b) (isnan((float)(a)) || isnan((float)(b)))
+@@ -1095,6 +1104,21 @@ inline __m128i ps2_qfsrv(__m128i rs, __m128i rt, uint32_t sa)
+ #define PS2_PEXEW(rs) _mm_shuffle_epi32(rs, _MM_SHUFFLE(2, 3, 0, 1))
+ #define PS2_PROT3W(rs) _mm_shuffle_epi32(rs, _MM_SHUFFLE(0, 3, 2, 1))
+ 
++// VU0 divide unit: division by zero yields the largest finite value with the quotient's sign, and
++// square roots use the operand's magnitude.
++inline float ps2_vu_div(float fs, float ft)
++{
++    if (ft == 0.0f)
++        return std::copysign(3.40282347e+38f, std::signbit(fs) != std::signbit(ft) ? -1.0f : 1.0f);
++    return fs / ft;
++}
++inline float ps2_vu_rsqrt(float fs, float ft)
++{
++    if (ft == 0.0f)
++        return std::copysign(3.40282347e+38f, std::signbit(fs) != std::signbit(ft) ? -1.0f : 1.0f);
++    return fs / std::sqrt(std::fabs(ft));
++}
++
+ // Additional VU0 operations
+ #define PS2_VSQRT(x) sqrtf(x)
+ #define PS2_VRSQRT(x) (1.0f / sqrtf(x))
 diff --git a/ps2xRuntime/include/runtime/ps2_memory.h b/ps2xRuntime/include/runtime/ps2_memory.h
-index 09f3d9c..abb199a 100644
+index 09f3d9c..7aa0432 100644
 --- a/ps2xRuntime/include/runtime/ps2_memory.h
 +++ b/ps2xRuntime/include/runtime/ps2_memory.h
-@@ -466,6 +466,20 @@ public:
+@@ -331,6 +331,10 @@ public:
+ 
+     using Vu1MscalCallback = std::function<void(uint32_t startPC, uint32_t top, uint32_t itop)>;
+     void setVu1MscalCallback(Vu1MscalCallback cb) { m_vu1MscalCallback = std::move(cb); }
++    // startPC is kVu0Continue for MSCNT: the program goes on from where it last stopped.
++    static constexpr uint32_t kVu0Continue = 0xFFFFFFFFu;
++    using Vu0MscalCallback = std::function<void(uint32_t startPC, uint32_t itop)>;
++    void setVu0MscalCallback(Vu0MscalCallback cb) { m_vu0MscalCallback = std::move(cb); }
+     using Vu1MscntCallback = std::function<void(uint32_t top, uint32_t itop)>;
+     void setVu1MscntCallback(Vu1MscntCallback cb) { m_vu1MscntCallback = std::move(cb); }
+ 
+@@ -412,6 +416,7 @@ public:
+     GifPacketCallback m_gifPacketCallback;
+     GifArbiter *m_gifArbiter = nullptr;
+     Vu1MscalCallback m_vu1MscalCallback;
++    Vu0MscalCallback m_vu0MscalCallback;
+     Vu1MscntCallback m_vu1MscntCallback;
+ 
+     uint8_t *m_vu0Code = nullptr;
+@@ -466,6 +471,20 @@ public:
      void serviceIpuDma();
      bool appendDmaSource(uint32_t address, uint32_t bytes, std::vector<uint8_t> &out) const;
      void completeDmacChannel(uint32_t channelBase, uint32_t cause);
@@ -111,10 +271,28 @@ index 25cd85d..c04b357 100644
      void sceCdSync(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime);
      void sceCdGetError(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime);
 diff --git a/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp b/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp
-index f42ccda..a3b36ee 100644
+index f42ccda..eef9a46 100644
 --- a/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp
 +++ b/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp
-@@ -4252,7 +4252,9 @@ PresentationFrame GSCpuBackend::PresentFromLocalMemory(const GSPresentationReque
+@@ -1714,6 +1714,17 @@ void GSCpuBackend::Reset()
+     ResetNow();
+ }
+ 
++#include <unistd.h>
++extern int g_dbgPath; extern unsigned g_dbgSeq;
++static void dbgPrim(const GSPrimitiveBatch &b)
++{
++    static int left=0; static unsigned c=0;
++    if(left==0){ if(access("/tmp/gstrace",F_OK)==0){unlink("/tmp/gstrace");left=6000;} else return; }
++    --left; const auto&x=b.state.context; FILE*f=fopen("/tmp/gs.txt","a"); 
++    fprintf(f,"P%d #%u T%d tme%d abe%d fst%d iip%d fbp=%x fbw=%u psm=%x msk=%x z=%x/%d sc=%u-%u,%u-%u of=%u,%u test=%llx al=%llx tb=%x/%x/%u %dx%d |",g_dbgPath,g_dbgSeq,(int)b.state.prim.type,b.state.prim.tme,b.state.prim.abe,b.state.prim.fst,b.state.prim.iip,x.frame.fbp,x.frame.fbw,x.frame.psm,x.frame.fbmsk,x.zbuf.zbp,(int)x.zbuf.zmask,x.scissor.x0,x.scissor.x1,x.scissor.y0,x.scissor.y1,x.xyoffset.ofx>>4,x.xyoffset.ofy>>4,(unsigned long long)x.test,(unsigned long long)x.alpha,x.tex0.tbp0,x.tex0.psm,x.tex0.tbw,b.state.textureWidth,b.state.textureHeight);
++    for(int i=0;i<b.vertexCount;i++){auto&v=b.vertices[i];fprintf(f," (%.1f,%.1f,%.0f %02x%02x%02x%02x uv%u,%u st%.3f,%.3f,%.3f)",v.x-(x.xyoffset.ofx/16.f),v.y-(x.xyoffset.ofy/16.f),v.z,v.r,v.g,v.b,v.a,v.u>>4,v.v>>4,v.s,v.t,v.q);}
++    fprintf(f,"\n");fclose(f);
++}
+ void GSCpuBackend::Submit(const GSPrimitiveBatch &batch)
+ {
+     if (!m_async)
+@@ -4252,7 +4263,9 @@ PresentationFrame GSCpuBackend::PresentFromLocalMemory(const GSPresentationReque
      // In interlaced field mode (SMODE2 INT=1, FFMD=0) each field reads alternate lines of the same
      // full-height buffer and a TV shows both, so the host presents the whole buffer instead of
      // line-doubling one field, which halved the vertical resolution.
@@ -125,7 +303,7 @@ index f42ccda..a3b36ee 100644
      const GSFrameReg displayFrame1 = decodeDisplayFrame(request.dispfb1);
      const GSFrameReg displayFrame2 = decodeDisplayFrame(request.dispfb2);
      const GSDisplayReadOrigin origin1 = decodeDisplayReadOrigin(request.dispfb1);
-@@ -4260,6 +4262,11 @@ PresentationFrame GSCpuBackend::PresentFromLocalMemory(const GSPresentationReque
+@@ -4260,6 +4273,11 @@ PresentationFrame GSCpuBackend::PresentFromLocalMemory(const GSPresentationReque
      uint32_t width1 = 0u, height1 = 0u, width2 = 0u, height2 = 0u;
      decodeDisplaySize(request.display1, width1, height1);
      decodeDisplaySize(request.display2, width2, height2);
@@ -309,10 +487,27 @@ index eeb72bc..232126f 100644
  {
      // D_CTRL.STD names the drain channel that honours D_STADR; REFS tags on it wait for the source.
 diff --git a/ps2xRuntime/src/lib/ps2_runtime.cpp b/ps2xRuntime/src/lib/ps2_runtime.cpp
-index e60e0ba..b57d366 100644
+index e60e0ba..52ee0d3 100644
 --- a/ps2xRuntime/src/lib/ps2_runtime.cpp
 +++ b/ps2xRuntime/src/lib/ps2_runtime.cpp
-@@ -2549,9 +2549,11 @@ void PS2Runtime::run()
+@@ -752,6 +752,16 @@ bool PS2Runtime::syncCoreSubsystems()
+     m_gifArbiter.setProcessPacketFn([this](const uint8_t *data, uint32_t size)
+                                     { m_gs.processGIFPacket(data, size); });
+     m_memory.setGifArbiter(&m_gifArbiter);
++    m_memory.setVu0MscalCallback([this](uint32_t startPC, uint32_t itop)
++                                 {
++                                     R5900Context *cpuContext = m_eeScheduler ? m_eeScheduler->currentContext() : nullptr;
++                                     if (!cpuContext)
++                                     {
++                                         cpuContext = &m_cpuContext;
++                                     }
++                                     cpuContext->vu0_itop = itop;
++                                     const uint32_t pc = startPC == PS2Memory::kVu0Continue ? m_vu0.state().pc : startPC;
++                                     executeVU0Microprogram(m_memory.getRDRAM(), cpuContext, pc & (PS2_VU0_CODE_SIZE - 1u)); });
+     m_memory.setVu1MscalCallback([this](uint32_t startPC, uint32_t top, uint32_t itop)
+                                  {
+                                      R5900Context *cpuContext = m_eeScheduler ? m_eeScheduler->currentContext() : nullptr;
+@@ -2549,9 +2559,11 @@ void PS2Runtime::run()
          const float srcHeight = static_cast<float>(std::max<uint32_t>(1u, presentHeight));
          const float screenWidth = static_cast<float>(GetScreenWidth());
          const float screenHeight = static_cast<float>(GetScreenHeight());
@@ -327,3 +522,109 @@ index e60e0ba..b57d366 100644
          const Rectangle srcRect{0.0f, 0.0f, srcWidth, srcHeight};
          const Rectangle dstRect{
              (screenWidth - dstWidth) * 0.5f,
+diff --git a/ps2xRuntime/src/lib/ps2_vif1_interpreter.cpp b/ps2xRuntime/src/lib/ps2_vif1_interpreter.cpp
+index a3280a8..9bfd55f 100644
+--- a/ps2xRuntime/src/lib/ps2_vif1_interpreter.cpp
++++ b/ps2xRuntime/src/lib/ps2_vif1_interpreter.cpp
+@@ -178,6 +178,13 @@ void PS2Memory::processVIF0Data(const uint8_t *data, uint32_t sizeBytes)
+             pos += 16u;
+             continue;
+         }
++        else if (opcode == VIF_MSCAL || opcode == VIF_MSCALF || opcode == VIF_MSCNT)
++        {
++            vif0_regs.itop = vif0_regs.itops & 0x3FFu;
++            if (m_vu0MscalCallback)
++                m_vu0MscalCallback(opcode == VIF_MSCNT ? kVu0Continue : static_cast<uint32_t>(imm) * 8u, vif0_regs.itop);
++            continue;
++        }
+         else if (opcode == VIF_MPG)
+         {
+             const uint32_t destAddr =
+@@ -239,7 +246,7 @@ void PS2Memory::processVIF0Data(const uint8_t *data, uint32_t sizeBytes)
+             uint32_t totalBytes = sourceVectorCount * bytesPerVector;
+             totalBytes = (totalBytes + 3u) & ~3u;
+ 
+-            if (m_vu0Data && pos + totalBytes <= sizeBytes && vl == 0u)
++            if (m_vu0Data && pos + totalBytes <= sizeBytes)
+             {
+                 uint32_t vuAddr = static_cast<uint32_t>(imm & 0x3FFu);
+                 if ((imm & 0x8000u) != 0u)
+@@ -259,18 +266,70 @@ void PS2Memory::processVIF0Data(const uint8_t *data, uint32_t sizeBytes)
+                             ++srcIndex;
+                         continue;
+                     }
+-                    if (!sourceAvailable || srcIndex >= sourceVectorCount)
+-                        continue;
++                    const bool decoded = sourceAvailable && srcIndex < sourceVectorCount;
+                     const uint8_t *srcVec = srcBase + srcIndex * bytesPerVector;
+-                    ++srcIndex;
++                    if (decoded)
++                        ++srcIndex;
+                     uint32_t lanes[4] = {0u, 0u, 0u, 0u};
+                     std::memcpy(lanes, m_vu0Data + destOff, sizeof(lanes));
+-                    const uint32_t limit = (components > 4) ? 4u : static_cast<uint32_t>(components);
+-                    for (uint32_t c = 0; c < limit; ++c)
++                    uint32_t values[4] = {lanes[0], lanes[1], lanes[2], lanes[3]};
++                    if (decoded && vl == 3u)
++                    {
++                        // V4-5 (RGBA 5551) is the only defined format with VL=3.
++                        uint16_t packed = 0u;
++                        std::memcpy(&packed, srcVec, sizeof(packed));
++                        values[0] = (packed & 0x1Fu) << 3u;
++                        values[1] = ((packed >> 5u) & 0x1Fu) << 3u;
++                        values[2] = ((packed >> 10u) & 0x1Fu) << 3u;
++                        values[3] = ((packed >> 15u) & 0x1u) << 7u;
++                    }
++                    else if (decoded)
++                    {
++                        const bool zeroExtend = (imm & 0x4000u) != 0u;
++                        for (int c = 0; c < components; ++c)
++                        {
++                            if (vl == 0u)
++                            {
++                                std::memcpy(&values[c], srcVec + c * 4, 4u);
++                            }
++                            else if (vl == 1u)
++                            {
++                                uint16_t raw = 0u;
++                                std::memcpy(&raw, srcVec + c * 2, 2u);
++                                values[c] = zeroExtend ? raw : static_cast<uint32_t>(static_cast<int32_t>(static_cast<int16_t>(raw)));
++                            }
++                            else
++                            {
++                                const uint8_t raw = srcVec[c];
++                                values[c] = zeroExtend ? raw : static_cast<uint32_t>(static_cast<int32_t>(static_cast<int8_t>(raw)));
++                            }
++                        }
++                        if (components == 1)
++                            values[1] = values[2] = values[3] = values[0];
++                    }
++
++                    const bool maskEnable = (opcode & 0x10u) != 0u;
++                    const uint32_t mode = vif0_regs.mode & 3u;
++                    const uint32_t cycle = std::min<uint32_t>(cyclePos, 3u);
++                    for (uint32_t c = 0u; c < 4u; ++c)
+                     {
+-                        uint32_t scalar = 0u;
+-                        std::memcpy(&scalar, srcVec + c * 4u, sizeof(scalar));
+-                        lanes[c] = scalar;
++                        uint32_t select = maskEnable ? (vif0_regs.mask >> ((cycle * 4u + c) * 2u)) & 0x3u : 0u;
++                        if (!decoded && select == 0u)
++                            select = 1u;
++                        if (select == 0u)
++                        {
++                            if (vl != 3u && (mode == 1u || mode == 2u))
++                            {
++                                values[c] += vif0_regs.row[c];
++                                if (mode == 2u)
++                                    vif0_regs.row[c] = values[c];
++                            }
++                            lanes[c] = values[c];
++                        }
++                        else if (select == 1u)
++                            lanes[c] = vif0_regs.row[c];
++                        else if (select == 2u)
++                            lanes[c] = vif0_regs.col[cycle];
+                     }
+                     _mm_storeu_si128(reinterpret_cast<__m128i *>(m_vu0Data + destOff), _mm_loadu_si128(reinterpret_cast<const __m128i *>(lanes)));
+                 }
