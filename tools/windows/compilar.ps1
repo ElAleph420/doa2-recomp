@@ -31,6 +31,13 @@ function Ejecutar([string]$Programa, [string[]]$Argumentos) {
     if ($LASTEXITCODE -ne 0) { Fallo "Ha fallado: $(Split-Path $Programa -Leaf) $($Argumentos -join ' ')" }
 }
 
+function Sha256([string]$ruta) {
+    $sha = [Security.Cryptography.SHA256]::Create()
+    $flujo = [IO.File]::OpenRead($ruta)
+    try { return ([BitConverter]::ToString($sha.ComputeHash($flujo)) -replace "-", "").ToLowerInvariant() }
+    finally { $flujo.Dispose(); $sha.Dispose() }
+}
+
 function BuscarHerramientas {
     $git = Get-Command git -ErrorAction SilentlyContinue
     if (-not $git) { Fallo "No encuentro Git. Instalalo desde https://git-scm.com/download/win y vuelve a abrir esta ventana." }
@@ -62,6 +69,7 @@ function BuscarJuego {
         $candidatas += (Join-Path $Repo "game")
         $candidatas += (Join-Path $padre "Extraido")
         $candidatas += (Join-Path ([Environment]::GetFolderPath("Desktop")) "DOA2\Extraido")
+        $candidatas = @($candidatas | Select-Object -Unique)
     }
     foreach ($c in $candidatas) {
         if ((Test-Path -LiteralPath (Join-Path $c "SCES_500.03")) -and (Test-Path -LiteralPath (Join-Path $c "ROM_00.BIN"))) {
@@ -73,7 +81,7 @@ function BuscarJuego {
 }
 
 function ComprobarJuego($carpeta) {
-    $hash = (Get-FileHash -LiteralPath (Join-Path $carpeta "SCES_500.03") -Algorithm SHA256).Hash.ToLowerInvariant()
+    $hash = Sha256 (Join-Path $carpeta "SCES_500.03")
     if ($hash -ne $ElfSha256) { Fallo "SCES_500.03 no es la version PAL admitida." }
     if ((Get-Item -LiteralPath (Join-Path $carpeta "ROM_00.BIN")).Length -ne $RomBytes) { Fallo "ROM_00.BIN no tiene el tamano esperado. Vuelve a copiarlo desde la ISO." }
     if (-not (Test-Path -LiteralPath (Join-Path $carpeta "MODULES\TLSNDDRV.IRX"))) { Fallo "Falta la carpeta MODULES en $carpeta." }
@@ -82,7 +90,7 @@ function ComprobarJuego($carpeta) {
 
 function PrepararPs2Recomp($git) {
     $marca = Join-Path $Ps2Recomp ".doa2-parche"
-    $version = "$Commit " + (Get-FileHash $Parche -Algorithm SHA256).Hash
+    $version = "$Commit " + (Sha256 $Parche)
     if ((Test-Path $marca) -and ((Get-Content $marca -Raw).Trim() -eq $version)) {
         Write-Host "PS2Recomp ya esta preparado."
         return
