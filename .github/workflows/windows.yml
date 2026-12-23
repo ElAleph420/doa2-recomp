@@ -42,3 +42,32 @@ jobs:
           Write-Host $salida
           if ($salida -notmatch "Unable to determine executable path") { throw "El programa no arranca" }
           exit 0
+      - name: Rechazar un juego que no es el correcto
+        shell: pwsh
+        run: |
+          $repo = "$env:USERPROFILE\Desktop\DOA2\doa2-recomp"
+          $salida = cmd /c "`"$repo\COMPILAR.bat`"" | Out-String
+          Write-Host $salida
+          if ($LASTEXITCODE -ne 1 -or $salida -notmatch "No encuentro los archivos del juego") { throw "Deberia avisar de que falta el juego" }
+          $falso = "$env:USERPROFILE\Desktop\DOA2\Extraido"
+          New-Item -ItemType Directory $falso | Out-Null
+          Copy-Item "$repo\game\PRUEBA.ELF" "$falso\SCES_500.03"
+          Set-Content "$falso\ROM_00.BIN" "x"
+          $salida = cmd /c "`"$repo\COMPILAR.bat`"" | Out-String
+          Write-Host $salida
+          if ($LASTEXITCODE -ne 1 -or $salida -notmatch "no es la version PAL") { throw "Deberia rechazar este ejecutable" }
+          exit 0
+      - name: Probar JUGAR.bat
+        shell: pwsh
+        run: |
+          $repo = "$env:USERPROFILE\Desktop\DOA2\doa2-recomp"
+          Set-Content "$repo\build\juego.txt" "$env:USERPROFILE\Desktop\DOA2\Extraido"
+          $p = Start-Process cmd -ArgumentList "/c `"$repo\JUGAR.bat`"" -PassThru -NoNewWindow
+          Start-Sleep 25
+          Write-Host "Sigue abierto a los 25 s: $(-not $p.HasExited)"
+          Get-Process ps2EntryRunner -ErrorAction SilentlyContinue | Stop-Process -Force
+          $p.WaitForExit(20000) | Out-Null
+          $log = Get-Content "$repo\registros\ultimo.log" -Raw
+          Write-Host $log
+          if (-not $log) { throw "JUGAR.bat no ha guardado el registro" }
+          exit 0

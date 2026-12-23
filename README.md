@@ -2,7 +2,7 @@
 
 Port nativo para Windows de **Dead or Alive 2 (PlayStation 2)** mediante recompilación estática con [PS2Recomp](https://github.com/ran-j/PS2Recomp).
 
-> **Estado: se puede entrar en un combate del modo Historia y golpear al rival, con personajes y escenario bien dibujados. Falta probarlo en Windows, comprobar el rendimiento, el sonido y el resto de modos.**
+> **Estado: se puede entrar en un combate del modo Historia y golpear al rival, con personajes y escenario bien dibujados. Los scripts de Windows funcionan en una prueba automática sin el juego; falta probar el juego en un PC con Windows, su rendimiento, el sonido y el resto de modos.**
 
 Este repositorio **no incluye ningún archivo del juego** ni el código C++ generado a partir de él. Necesitas tu propia copia. Proyecto sin relación con los titulares de los derechos del juego.
 
@@ -24,7 +24,9 @@ Este repositorio **no incluye ningún archivo del juego** ni el código C++ gene
 
 - [x] Índice de los 1.655 archivos de `ROM_00.BIN`
 - [x] Primera traducción del ejecutable a C++
-- [x] Compilación completa con el runtime (Linux; falta probar en Windows)
+- [x] Compilación completa con el runtime (Linux)
+- [x] Compilación del runtime y de código de prueba con Visual Studio 2022
+- [ ] Juego completo compilado y probado en Windows
 - [x] Arranque y primeras pantallas
 - [x] Teclado, título y menú principal
 - [x] Entrar en un combate
@@ -33,6 +35,22 @@ Este repositorio **no incluye ningún archivo del juego** ni el código C++ gene
 - [ ] Juego original completo
 - [ ] Modo 1440p
 - [ ] Online
+
+## Compilar y jugar en Windows
+
+Necesitas Windows 10 u 11 de 64 bits, un procesador con AVX2, Git, unos 8 GB libres y Visual Studio 2022 con «Desarrollo para el escritorio con C++».
+
+1. Copia el contenido de tu disco PAL (`SCES_500.03`, `ROM_00.BIN` y `MODULES`) en una carpeta `Extraido`, junto a la de este repositorio.
+2. Abre `COMPILAR.bat`. Descarga PS2Recomp, traduce el juego a C++ en tu PC y lo compila. Si el juego está en otra carpeta: `COMPILAR.bat -Juego "C:\ruta\Extraido"`.
+3. Abre `JUGAR.bat`. El registro queda en `registros\ultimo.log`. Las partidas se guardan en `mc0`, dentro de la carpeta del juego.
+
+| PS2 | Teclado |
+|---|---|
+| Cruceta | Flechas |
+| Stick izquierdo | W A S D |
+| Cuadrado, equis, círculo, triángulo | Z, X, C, V |
+| L1, R1, L2, R2 | Q, E, 1, 3 |
+| Start, Select | Intro, Mayús derecha |
 
 ## Uso (desarrollo)
 

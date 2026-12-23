@@ -104,7 +104,7 @@ function PrepararPs2Recomp($git) {
 function Configurar($cmake) {
     # /fp:precise (el modo por defecto) y sin /GL: la geometria del juego depende de la
     # precision exacta, y la optimizacion global agota la memoria con tanto codigo.
-    $hilos = [Math]::Max(1, [Math]::Min([Environment]::ProcessorCount, [int]((Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory / 2GB)))
+    $hilos = [Math]::Max(1, [Math]::Min([Environment]::ProcessorCount, [int]((Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory / 3GB)))
     $flags = "/DWIN32 /D_WINDOWS /EHsc /MP$hilos /bigobj /arch:AVX2 /utf-8 /w"
     Ejecutar $cmake @("-S", $Ps2Recomp, "-B", $Build, "-G", "Visual Studio 17 2022", "-A", "x64",
         "-DCMAKE_CXX_FLAGS=$flags",
