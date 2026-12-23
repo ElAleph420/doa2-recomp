@@ -48,7 +48,7 @@ index 8589e09..3000905 100644
                  if (imageHandle == 0u)
                      imageHandle = host.openHostFile(imagePath);
 diff --git a/ps2xRecomp/src/lib/vu_translation_helpers.cpp b/ps2xRecomp/src/lib/vu_translation_helpers.cpp
-index 9c734d8..ebb732f 100644
+index 9c734d8..2736d9f 100644
 --- a/ps2xRecomp/src/lib/vu_translation_helpers.cpp
 +++ b/ps2xRecomp/src/lib/vu_translation_helpers.cpp
 @@ -75,21 +75,23 @@ namespace ps2recomp
@@ -111,8 +111,12 @@ index 9c734d8..ebb732f 100644
                             "__m128i mask = _mm_set_epi32({}, {}, {}, {}); "
                             "ctx->vu0_vf[{}] = _mm_blendv_ps(ctx->vu0_vf[{}], res, _mm_castsi128_ps(mask)); "
                             "ctx->vi[{}] = (ctx->vi[{}] + 1) & 0x3FF; }}",
-@@ -787,9 +798,9 @@ namespace ps2recomp
-         uint8_t vis = inst.rd;
+@@ -784,15 +795,15 @@ namespace ps2recomp
+ 
+     std::string CodeGenerator::translateVU_VSQI(const Instruction &inst)
+     {
+-        uint8_t vis = inst.rd;
++        uint8_t vis = inst.rt; // base address; the stored register is in fs
          uint8_t dest_mask = inst.vectorInfo.vectorField;
          return fmt::format("{{ uint32_t addr = ((uint32_t)(ctx->vi[{}] & 0x3FF)) << 4; "
 -                           "__m128i old_val = READ128(addr); "
@@ -122,7 +126,11 @@ index 9c734d8..ebb732f 100644
 +                           "_mm_storeu_si128(reinterpret_cast<__m128i *>(runtime->memory().getVU0Data() + (addr & 0xFF0u)), _mm_castps_si128(res)); "
                             "ctx->vi[{}] = (ctx->vi[{}] + 1) & 0x3FF; }}",
                             vis,
-                            inst.rt,
+-                           inst.rt,
++                           inst.rd,
+                            (dest_mask & 0x1) ? -1 : 0, (dest_mask & 0x2) ? -1 : 0,
+                            (dest_mask & 0x4) ? -1 : 0, (dest_mask & 0x8) ? -1 : 0,
+                            vis, vis);
 @@ -804,7 +815,7 @@ namespace ps2recomp
          uint8_t dest_mask = inst.vectorInfo.vectorField;
          return fmt::format("{{ ctx->vi[{}] = (ctx->vi[{}] - 1) & 0x3FF; "
@@ -132,7 +140,12 @@ index 9c734d8..ebb732f 100644
                             "__m128i mask = _mm_set_epi32({}, {}, {}, {}); "
                             "ctx->vu0_vf[{}] = _mm_blendv_ps(ctx->vu0_vf[{}], res, _mm_castsi128_ps(mask)); }}",
                             vis, vis,
-@@ -820,9 +831,9 @@ namespace ps2recomp
+@@ -816,16 +827,16 @@ namespace ps2recomp
+ 
+     std::string CodeGenerator::translateVU_VSQD(const Instruction &inst)
+     {
+-        uint8_t vis = inst.rd;
++        uint8_t vis = inst.rt; // base address; the stored register is in fs
          uint8_t dest_mask = inst.vectorInfo.vectorField;
          return fmt::format("{{ ctx->vi[{}] = (ctx->vi[{}] - 1) & 0x3FF; "
                             "uint32_t addr = ((uint32_t)(ctx->vi[{}] & 0x3FF)) << 4; "
@@ -143,7 +156,11 @@ index 9c734d8..ebb732f 100644
 +                           "_mm_storeu_si128(reinterpret_cast<__m128i *>(runtime->memory().getVU0Data() + (addr & 0xFF0u)), _mm_castps_si128(res)); }}",
                             vis, vis,
                             vis,
-                            inst.rt,
+-                           inst.rt,
++                           inst.rd,
+                            (dest_mask & 0x1) ? -1 : 0, (dest_mask & 0x2) ? -1 : 0,
+                            (dest_mask & 0x4) ? -1 : 0, (dest_mask & 0x8) ? -1 : 0);
+     }
 diff --git a/ps2xRuntime/include/ps2_runtime_macros.h b/ps2xRuntime/include/ps2_runtime_macros.h
 index 9d859db..70f3ce9 100644
 --- a/ps2xRuntime/include/ps2_runtime_macros.h

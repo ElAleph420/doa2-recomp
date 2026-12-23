@@ -19,3 +19,4 @@ SLUS_*
 .vscode/
 __pycache__/
 *.log
+/registros/

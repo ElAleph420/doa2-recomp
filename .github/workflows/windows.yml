@@ -1,0 +1,44 @@
+name: Windows
+
+# Compila con el mismo script que usan los jugadores, sin ningun archivo del juego:
+# lo sustituye un ejecutable minimo creado por tests/crear_elf_prueba.py.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  compilar:
+    runs-on: windows-2022
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Usar una ruta como la de un PC real
+        shell: pwsh
+        run: |
+          $destino = "$env:USERPROFILE\Desktop\DOA2\doa2-recomp"
+          New-Item -ItemType Directory -Force (Split-Path $destino) | Out-Null
+          Copy-Item $env:GITHUB_WORKSPACE $destino -Recurse -Force
+          python "$destino\tests\crear_elf_prueba.py"
+      - name: Compilar
+        shell: cmd
+        run: |
+          cd /d "%USERPROFILE%\Desktop\DOA2\doa2-recomp"
+          call COMPILAR.bat -Prueba
+      - name: Repetir (debe ser rapido y no fallar)
+        shell: cmd
+        run: |
+          cd /d "%USERPROFILE%\Desktop\DOA2\doa2-recomp"
+          call COMPILAR.bat -Prueba
+      - name: Comprobar que el programa arranca
+        shell: pwsh
+        run: |
+          $dir = "$env:USERPROFILE\Desktop\DOA2\doa2-recomp\build\windows\ps2xRuntime\Release"
+          Get-ChildItem $dir | Format-Table Name, Length
+          $salida = cmd /c "`"$dir\ps2EntryRunner.exe`" 2>&1" | Out-String
+          Write-Host $salida
+          if ($salida -notmatch "Unable to determine executable path") { throw "El programa no arranca" }
+          exit 0
