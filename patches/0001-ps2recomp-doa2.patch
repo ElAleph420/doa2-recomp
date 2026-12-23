@@ -223,6 +223,43 @@ index 0baa4ca..40f1d16 100644
                      IopThread *next = kernel.beginNextReady(totalCycles);
                      if (!next)
                      {
+diff --git a/ps2xRecomp/src/lib/code_generator.cpp b/ps2xRecomp/src/lib/code_generator.cpp
+index 68b0984..c14301c 100644
+--- a/ps2xRecomp/src/lib/code_generator.cpp
++++ b/ps2xRecomp/src/lib/code_generator.cpp
+@@ -223,14 +223,30 @@ namespace ps2recomp
+ 
+     CodeGenerator::~CodeGenerator() = default;
+ 
++    namespace
++    {
++        // $vf0 is (0, 0, 0, 1) and $vi0 is 0 whatever is written to them; an instruction can name them just to
++        // drop its result or, like VLQI ($vi0++), to address memory from 0.
++        std::string keepConstantRegisters(std::string code)
++        {
++            const bool writesVi0 = code.find("ctx->vi[0] = ") != std::string::npos;
++            const bool writesVf0 = code.find("ctx->vu0_vf[0] = ") != std::string::npos;
++            if (writesVi0)
++                code += " ctx->vi[0] = 0;";
++            if (writesVf0)
++                code += " ctx->vu0_vf[0] = _mm_set_ps(1.0f, 0.0f, 0.0f, 0.0f);";
++            return code;
++        }
++    }
++
+     std::string CodeGenerator::translateInstruction(const Instruction &inst)
+     {
+-        return InstructionTranslator(*this).translate(inst, {});
++        return keepConstantRegisters(InstructionTranslator(*this).translate(inst, {}));
+     }
+ 
+     std::string CodeGenerator::translateInstruction(const Instruction &inst, const MemoryAccessHint &memoryHint)
+     {
+-        return InstructionTranslator(*this).translate(inst, memoryHint);
++        return keepConstantRegisters(InstructionTranslator(*this).translate(inst, memoryHint));
+     }
+ 
+     std::string CodeGenerator::translateSpecialInstruction(const Instruction &inst)
 diff --git a/ps2xRecomp/src/lib/function_emitter.cpp b/ps2xRecomp/src/lib/function_emitter.cpp
 index 3192e90..86dcf59 100644
 --- a/ps2xRecomp/src/lib/function_emitter.cpp
@@ -299,8 +336,27 @@ index 3192e90..86dcf59 100644
  
                      updateConstantRegisters(inst, constantRegisters);
                  }
+diff --git a/ps2xRecomp/src/lib/ps2_recompiler.cpp b/ps2xRecomp/src/lib/ps2_recompiler.cpp
+index c22ad95..9401c02 100644
+--- a/ps2xRecomp/src/lib/ps2_recompiler.cpp
++++ b/ps2xRecomp/src/lib/ps2_recompiler.cpp
+@@ -2142,6 +2142,14 @@ namespace ps2recomp
+                                 analysisResult.indirectFallbackEntryPoints.begin(),
+                                 analysisResult.indirectFallbackEntryPoints.end());
+ 
++            // A function cut right after a branch leaves its delay slot to the next one. When the branch is
++            // not taken, execution goes on past that slot, in the middle of the next function.
++            for (auto last = instructions.rbegin(); last != instructions.rend() && last->address + 4u >= function.end; ++last)
++            {
++                if (last->address + 4u == function.end && last->hasDelaySlot)
++                    analysisResult.externalEntryPoints.insert(function.end + 4u);
++            }
++
+             for (uint32_t target : analysisResult.externalEntryPoints)
+             {
+                 const Function *owner = findContainingFunction(target);
 diff --git a/ps2xRecomp/src/lib/vu_translation_helpers.cpp b/ps2xRecomp/src/lib/vu_translation_helpers.cpp
-index 9c734d8..2736d9f 100644
+index 9c734d8..d2818ac 100644
 --- a/ps2xRecomp/src/lib/vu_translation_helpers.cpp
 +++ b/ps2xRecomp/src/lib/vu_translation_helpers.cpp
 @@ -75,21 +75,23 @@ namespace ps2recomp
@@ -354,7 +410,70 @@ index 9c734d8..2736d9f 100644
      }
  
      std::string CodeGenerator::translateVU_VIADD(const Instruction &inst)
-@@ -771,7 +782,7 @@ namespace ps2recomp
+@@ -247,7 +258,7 @@ namespace ps2recomp
+ 
+         std::string shuffle_pattern = fmt::format("_MM_SHUFFLE({},{},{},{})", field, field, field, field);
+ 
+-        return fmt::format("{{ __m128 res = _mm_min_ps(ctx->vu0_vf[{}], _mm_shuffle_ps(ctx->vu0_vf[{}], ctx->vu0_vf[{}], {})); "
++        return fmt::format("{{ __m128 res = PS2_VMIN(ctx->vu0_vf[{}], _mm_shuffle_ps(ctx->vu0_vf[{}], ctx->vu0_vf[{}], {})); "
+                            "__m128i mask = _mm_set_epi32({}, {}, {}, {}); "
+                            "ctx->vu0_vf[{}] = _mm_blendv_ps(ctx->vu0_vf[{}], res, _mm_castsi128_ps(mask)); }}",
+                            vfs, vft, vft, shuffle_pattern,
+@@ -266,7 +277,7 @@ namespace ps2recomp
+ 
+         std::string shuffle_pattern = fmt::format("_MM_SHUFFLE({},{},{},{})", field, field, field, field);
+ 
+-        return fmt::format("{{ __m128 res = _mm_max_ps(ctx->vu0_vf[{}], _mm_shuffle_ps(ctx->vu0_vf[{}], ctx->vu0_vf[{}], {})); "
++        return fmt::format("{{ __m128 res = PS2_VMAX(ctx->vu0_vf[{}], _mm_shuffle_ps(ctx->vu0_vf[{}], ctx->vu0_vf[{}], {})); "
+                            "__m128i mask = _mm_set_epi32({}, {}, {}, {}); "
+                            "ctx->vu0_vf[{}] = _mm_blendv_ps(ctx->vu0_vf[{}], res, _mm_castsi128_ps(mask)); }}",
+                            vfs, vft, vft, shuffle_pattern,
+@@ -327,7 +338,7 @@ namespace ps2recomp
+         uint8_t vfs = inst.rd;
+         uint8_t vft = inst.rt;
+         uint8_t dest_mask = inst.vectorInfo.vectorField;
+-        return fmt::format("{{ __m128 res = _mm_max_ps(ctx->vu0_vf[{}], ctx->vu0_vf[{}]); "
++        return fmt::format("{{ __m128 res = PS2_VMAX(ctx->vu0_vf[{}], ctx->vu0_vf[{}]); "
+                            "__m128i mask = _mm_set_epi32({}, {}, {}, {}); "
+                            "ctx->vu0_vf[{}] = _mm_blendv_ps(ctx->vu0_vf[{}], res, _mm_castsi128_ps(mask)); }}",
+                            vfs, vft,
+@@ -341,7 +352,7 @@ namespace ps2recomp
+         uint8_t vfd = inst.sa;
+         uint8_t vfs = inst.rd;
+         uint8_t dest_mask = inst.vectorInfo.vectorField;
+-        return fmt::format("{{ __m128 res = _mm_max_ps(ctx->vu0_vf[{}], _mm_set1_ps(ctx->vu0_i)); "
++        return fmt::format("{{ __m128 res = PS2_VMAX(ctx->vu0_vf[{}], _mm_set1_ps(ctx->vu0_i)); "
+                            "__m128i mask = _mm_set_epi32({}, {}, {}, {}); "
+                            "ctx->vu0_vf[{}] = _mm_blendv_ps(ctx->vu0_vf[{}], res, _mm_castsi128_ps(mask)); }}",
+                            vfs,
+@@ -355,7 +366,7 @@ namespace ps2recomp
+         uint8_t vfd = inst.sa;
+         uint8_t vfs = inst.rd;
+         uint8_t dest_mask = inst.vectorInfo.vectorField;
+-        return fmt::format("{{ __m128 res = _mm_min_ps(ctx->vu0_vf[{}], _mm_set1_ps(ctx->vu0_i)); "
++        return fmt::format("{{ __m128 res = PS2_VMIN(ctx->vu0_vf[{}], _mm_set1_ps(ctx->vu0_i)); "
+                            "__m128i mask = _mm_set_epi32({}, {}, {}, {}); "
+                            "ctx->vu0_vf[{}] = _mm_blendv_ps(ctx->vu0_vf[{}], res, _mm_castsi128_ps(mask)); }}",
+                            vfs,
+@@ -460,7 +471,7 @@ namespace ps2recomp
+         uint8_t vfs = inst.rd;
+         uint8_t vft = inst.rt;
+         uint8_t dest_mask = inst.vectorInfo.vectorField;
+-        return fmt::format("{{ __m128 res = _mm_min_ps(ctx->vu0_vf[{}], ctx->vu0_vf[{}]); "
++        return fmt::format("{{ __m128 res = PS2_VMIN(ctx->vu0_vf[{}], ctx->vu0_vf[{}]); "
+                            "__m128i mask = _mm_set_epi32({}, {}, {}, {}); "
+                            "ctx->vu0_vf[{}] = _mm_blendv_ps(ctx->vu0_vf[{}], res, _mm_castsi128_ps(mask)); }}",
+                            vfs, vft,
+@@ -756,7 +767,7 @@ namespace ps2recomp
+ 
+         return fmt::format("{{ __m128 src = ctx->vu0_vf[{}]; "
+                            "src = _mm_mul_ps(src, _mm_set1_ps({})); "
+-                           "__m128i res_i = _mm_cvttps_epi32(src); "
++                           "__m128i res_i = ps2_vu_ftoi(src); "
+                            "__m128 res = _mm_castsi128_ps(res_i); "
+                            "__m128i mask = _mm_set_epi32({}, {}, {}, {}); "
+                            "ctx->vu0_vf[{}] = _mm_blendv_ps(ctx->vu0_vf[{}], res, _mm_castsi128_ps(mask)); }}",
+@@ -771,10 +782,10 @@ namespace ps2recomp
          uint8_t vis = inst.rd;
          uint8_t dest_mask = inst.vectorInfo.vectorField;
          return fmt::format("{{ uint32_t addr = ((uint32_t)(ctx->vi[{}] & 0x3FF)) << 4; "
@@ -362,7 +481,11 @@ index 9c734d8..2736d9f 100644
 +                           "__m128 res = _mm_castsi128_ps(_mm_loadu_si128(reinterpret_cast<const __m128i *>(runtime->memory().getVU0Data() + (addr & 0xFF0u)))); "
                             "__m128i mask = _mm_set_epi32({}, {}, {}, {}); "
                             "ctx->vu0_vf[{}] = _mm_blendv_ps(ctx->vu0_vf[{}], res, _mm_castsi128_ps(mask)); "
-                            "ctx->vi[{}] = (ctx->vi[{}] + 1) & 0x3FF; }}",
+-                           "ctx->vi[{}] = (ctx->vi[{}] + 1) & 0x3FF; }}",
++                           "ctx->vi[{}] = (ctx->vi[{}] + 1); }}",
+                            vis,
+                            (dest_mask & 0x1) ? -1 : 0, (dest_mask & 0x2) ? -1 : 0,
+                            (dest_mask & 0x4) ? -1 : 0, (dest_mask & 0x8) ? -1 : 0,
 @@ -784,15 +795,15 @@ namespace ps2recomp
  
      std::string CodeGenerator::translateVU_VSQI(const Instruction &inst)
@@ -375,17 +498,21 @@ index 9c734d8..2736d9f 100644
 +                           "__m128i old_val = _mm_loadu_si128(reinterpret_cast<const __m128i *>(runtime->memory().getVU0Data() + (addr & 0xFF0u))); "
                             "__m128 res = _mm_blendv_ps(_mm_castsi128_ps(old_val), ctx->vu0_vf[{}], _mm_castsi128_ps(_mm_set_epi32({}, {}, {}, {}))); "
 -                           "WRITE128(addr, _mm_castps_si128(res)); "
+-                           "ctx->vi[{}] = (ctx->vi[{}] + 1) & 0x3FF; }}",
 +                           "_mm_storeu_si128(reinterpret_cast<__m128i *>(runtime->memory().getVU0Data() + (addr & 0xFF0u)), _mm_castps_si128(res)); "
-                            "ctx->vi[{}] = (ctx->vi[{}] + 1) & 0x3FF; }}",
++                           "ctx->vi[{}] = (ctx->vi[{}] + 1); }}",
                             vis,
 -                           inst.rt,
 +                           inst.rd,
                             (dest_mask & 0x1) ? -1 : 0, (dest_mask & 0x2) ? -1 : 0,
                             (dest_mask & 0x4) ? -1 : 0, (dest_mask & 0x8) ? -1 : 0,
                             vis, vis);
-@@ -804,7 +815,7 @@ namespace ps2recomp
+@@ -802,9 +813,9 @@ namespace ps2recomp
+     {
+         uint8_t vis = inst.rd;
          uint8_t dest_mask = inst.vectorInfo.vectorField;
-         return fmt::format("{{ ctx->vi[{}] = (ctx->vi[{}] - 1) & 0x3FF; "
+-        return fmt::format("{{ ctx->vi[{}] = (ctx->vi[{}] - 1) & 0x3FF; "
++        return fmt::format("{{ ctx->vi[{}] = (ctx->vi[{}] - 1); "
                             "uint32_t addr = ((uint32_t)(ctx->vi[{}] & 0x3FF)) << 4; "
 -                           "__m128 res = _mm_castsi128_ps(READ128(addr)); "
 +                           "__m128 res = _mm_castsi128_ps(_mm_loadu_si128(reinterpret_cast<const __m128i *>(runtime->memory().getVU0Data() + (addr & 0xFF0u)))); "
@@ -399,7 +526,8 @@ index 9c734d8..2736d9f 100644
 -        uint8_t vis = inst.rd;
 +        uint8_t vis = inst.rt; // base address; the stored register is in fs
          uint8_t dest_mask = inst.vectorInfo.vectorField;
-         return fmt::format("{{ ctx->vi[{}] = (ctx->vi[{}] - 1) & 0x3FF; "
+-        return fmt::format("{{ ctx->vi[{}] = (ctx->vi[{}] - 1) & 0x3FF; "
++        return fmt::format("{{ ctx->vi[{}] = (ctx->vi[{}] - 1); "
                             "uint32_t addr = ((uint32_t)(ctx->vi[{}] & 0x3FF)) << 4; "
 -                           "__m128i old_val = READ128(addr); "
 +                           "__m128i old_val = _mm_loadu_si128(reinterpret_cast<const __m128i *>(runtime->memory().getVU0Data() + (addr & 0xFF0u))); "
@@ -413,6 +541,37 @@ index 9c734d8..2736d9f 100644
                             (dest_mask & 0x1) ? -1 : 0, (dest_mask & 0x2) ? -1 : 0,
                             (dest_mask & 0x4) ? -1 : 0, (dest_mask & 0x8) ? -1 : 0);
      }
+diff --git a/ps2xRecomp/src/lib/vu_translator.cpp b/ps2xRecomp/src/lib/vu_translator.cpp
+index d0fc95d..520db03 100644
+--- a/ps2xRecomp/src/lib/vu_translator.cpp
++++ b/ps2xRecomp/src/lib/vu_translator.cpp
+@@ -262,24 +262,8 @@ namespace ps2recomp
+                         inst.rt, inst.rt);
+                 }
+                 case VU0_S2_VCLIPw:
+-                {
+-                    uint8_t field = inst.function & 0x3;
+-                    std::string shuffle_pattern = fmt::format("_MM_SHUFFLE({},{},{},{})", field, field, field, field);
+-
+-                    return fmt::format(
+-                        "{{ __m128 fs = ctx->vu0_vf[{}]; "
+-                        "__m128 ft = _mm_shuffle_ps(ctx->vu0_vf[{}], ctx->vu0_vf[{}], {}); "
+-                        "__m128 neg_ft = _mm_xor_ps(ft, _mm_castsi128_ps(_mm_set1_epi32(0x80000000))); "
+-                        "__m128 gt = _mm_cmpgt_ps(fs, ft); "
+-                        "__m128 lt = _mm_cmplt_ps(fs, neg_ft); "
+-                        "uint32_t gt_mask = (uint32_t)_mm_movemask_ps(gt); "
+-                        "uint32_t lt_mask = (uint32_t)_mm_movemask_ps(lt); "
+-                        "uint32_t flags = ((lt_mask & 0x1) << 0) | ((gt_mask & 0x1) << 1) | "
+-                        "((lt_mask & 0x2) << 1) | ((gt_mask & 0x2) << 2) | "
+-                        "((lt_mask & 0x4) << 2) | ((gt_mask & 0x4) << 3); "
+-                        "ctx->vu0_clip_flags = ((ctx->vu0_clip_flags << 6) | (flags & 0x3F)) & 0xFFFFFF; }}",
+-                        inst.rd, inst.rt, inst.rt, shuffle_pattern);
+-                }
++                    return fmt::format("ctx->vu0_clip_flags = ((ctx->vu0_clip_flags << 6) | ps2_vu_clip(ctx->vu0_vf[{}], ctx->vu0_vf[{}])) & 0xFFFFFF;",
++                                       inst.rd, inst.rt);
+                 case VU0_S2_VNOP:
+                     return fmt::format("// NOP operation, no action needed for VU0");
+                 case VU0_S2_VRNEXT:
 diff --git a/ps2xRuntime/CMakeLists.txt b/ps2xRuntime/CMakeLists.txt
 index 1d95b1f..ff6fd6a 100644
 --- a/ps2xRuntime/CMakeLists.txt
@@ -447,7 +606,7 @@ index 1d95b1f..ff6fd6a 100644
      ${CMAKE_CURRENT_SOURCE_DIR}/include
      ${CMAKE_CURRENT_SOURCE_DIR}/src/lib/Kernel
 diff --git a/ps2xRuntime/include/ps2_runtime_macros.h b/ps2xRuntime/include/ps2_runtime_macros.h
-index 9d859db..70f3ce9 100644
+index 9d859db..a48c9e2 100644
 --- a/ps2xRuntime/include/ps2_runtime_macros.h
 +++ b/ps2xRuntime/include/ps2_runtime_macros.h
 @@ -989,7 +989,16 @@ inline void ps2_pmthl_lw(Ctx *ctx, __m128i value)
@@ -468,7 +627,7 @@ index 9d859db..70f3ce9 100644
  #define FPU_CVT_L_S(a) ((int64_t)(float)(a))
  #define FPU_C_F_S(a, b) (0)
  #define FPU_C_UN_S(a, b) (isnan((float)(a)) || isnan((float)(b)))
-@@ -1095,6 +1104,21 @@ inline __m128i ps2_qfsrv(__m128i rs, __m128i rt, uint32_t sa)
+@@ -1095,6 +1104,57 @@ inline __m128i ps2_qfsrv(__m128i rs, __m128i rt, uint32_t sa)
  #define PS2_PEXEW(rs) _mm_shuffle_epi32(rs, _MM_SHUFFLE(2, 3, 0, 1))
  #define PS2_PROT3W(rs) _mm_shuffle_epi32(rs, _MM_SHUFFLE(0, 3, 2, 1))
  
@@ -476,22 +635,58 @@ index 9d859db..70f3ce9 100644
 +// square roots use the operand's magnitude.
 +inline float ps2_vu_div(float fs, float ft)
 +{
-+    if (ft == 0.0f)
-+        return std::copysign(3.40282347e+38f, std::signbit(fs) != std::signbit(ft) ? -1.0f : 1.0f);
-+    return fs / ft;
++    return ps2_fdiv(fs, ft);
 +}
 +inline float ps2_vu_rsqrt(float fs, float ft)
 +{
-+    if (ft == 0.0f)
-+        return std::copysign(3.40282347e+38f, std::signbit(fs) != std::signbit(ft) ? -1.0f : 1.0f);
-+    return fs / std::sqrt(std::fabs(ft));
++    return ps2_frsqrt(fs, ft);
++}
++
++// Orders PS2 floats as integers (sign and magnitude to two's complement), so exponent 255 is an ordinary large
++// number instead of Inf or NaN.
++inline __m128i ps2_vu_order(__m128 value)
++{
++    const __m128i bits = _mm_castps_si128(value);
++    return _mm_xor_si128(bits, _mm_srli_epi32(_mm_srai_epi32(bits, 31), 1));
++}
++inline __m128 ps2_vu_max(__m128 a, __m128 b)
++{
++    return _mm_blendv_ps(b, a, _mm_castsi128_ps(_mm_cmpgt_epi32(ps2_vu_order(a), ps2_vu_order(b))));
++}
++inline __m128 ps2_vu_min(__m128 a, __m128 b)
++{
++    return _mm_blendv_ps(a, b, _mm_castsi128_ps(_mm_cmpgt_epi32(ps2_vu_order(a), ps2_vu_order(b))));
++}
++#define PS2_VMAX(a, b) ps2_vu_max((__m128)(a), (__m128)(b))
++#define PS2_VMIN(a, b) ps2_vu_min((__m128)(a), (__m128)(b))
++
++// Out-of-range conversions saturate; the host gives 0x80000000 for both signs.
++inline __m128i ps2_vu_ftoi(__m128 value)
++{
++    const __m128i converted = _mm_cvttps_epi32(value);
++    const __m128i bits = _mm_castps_si128(value);
++    const __m128i tooLarge = _mm_cmpgt_epi32(bits, _mm_set1_epi32(0x4EFFFFFF)); // positive and >= 2^31
++    return _mm_xor_si128(_mm_blendv_epi8(converted, _mm_set1_epi32(INT32_MIN), tooLarge), tooLarge);
++}
++
++// CLIP: bit pairs +x -x +y -y +z -z, set when a coordinate lies beyond +|w| or -|w|.
++inline uint32_t ps2_vu_clip(__m128 position, __m128 w)
++{
++    const __m128i limitBits = _mm_and_si128(_mm_shuffle_epi32(_mm_castps_si128(w), 0xFF), _mm_set1_epi32(0x7FFFFFFF));
++    const __m128i limit = _mm_max_epi32(limitBits, _mm_set1_epi32(0x007FFFFF)); // denormals count as zero
++    const __m128i value = _mm_castps_si128(position);
++    const __m128i negated = _mm_xor_si128(value, _mm_set1_epi32(INT32_MIN));
++    const uint32_t above = static_cast<uint32_t>(_mm_movemask_ps(_mm_castsi128_ps(_mm_cmpgt_epi32(value, limit))));
++    const uint32_t below = static_cast<uint32_t>(_mm_movemask_ps(_mm_castsi128_ps(_mm_cmpgt_epi32(negated, limit))));
++    return (above & 1u) | ((below & 1u) << 1u) | ((above & 2u) << 1u) | ((below & 2u) << 2u) |
++           ((above & 4u) << 2u) | ((below & 4u) << 3u);
 +}
 +
  // Additional VU0 operations
  #define PS2_VSQRT(x) sqrtf(x)
  #define PS2_VRSQRT(x) (1.0f / sqrtf(x))
 diff --git a/ps2xRuntime/include/runtime/gs/gs_cpu_backend.h b/ps2xRuntime/include/runtime/gs/gs_cpu_backend.h
-index f7274a9..2087add 100644
+index f7274a9..c2f8674 100644
 --- a/ps2xRuntime/include/runtime/gs/gs_cpu_backend.h
 +++ b/ps2xRuntime/include/runtime/gs/gs_cpu_backend.h
 @@ -37,6 +37,9 @@ public:
@@ -541,7 +736,47 @@ index f7274a9..2087add 100644
      // Rasterizes everything queued and waits for it, so VRAM and the texture cache are current.
      void FlushPendingUnlocked(FlushReason reason = FlushReason::Other);
      // Hands the queued batch to the raster workers and returns while they draw it, leaving the caller free
-@@ -377,6 +387,26 @@ private:
+@@ -293,8 +303,31 @@ private:
+         uint16_t minV = 0;
+         uint16_t maxV = 0;
+         bool linear = false;
++        float uvScale = 1.0f / 16.0f; // UV units to texels of this level
+     };
+     TextureSampler MakeTextureSampler(const GSDrawState &state, GSMem::TexturePageCache &cache, const uint32_t *clut = nullptr);
++    // Which mipmap level each |Q| selects (TEX1); level n >= 1 is used while |Q| <= threshold[n].
++    struct MipSelector
++    {
++        int maxLevel = 0;
++        std::array<float, 8> threshold{};
++        // MMIN 3 and 5 blend the two levels around the LOD, K - log2|Q| * 2^L.
++        bool blend = false;
++        float k = 0.0f;
++        float scale = 0.0f;
++        int level(float q) const
++        {
++            const float magnitude = q < 0.0f ? -q : q;
++            int selected = 0;
++            while (selected < maxLevel && magnitude <= threshold[static_cast<size_t>(selected) + 1u])
++                ++selected;
++            return selected;
++        }
++    };
++    static MipSelector MakeMipSelector(const GSDrawState &state);
++    static bool UsesMipmaps(const GSDrawState &state);
++    static void SelectMipLevel(TextureSampler &sampler, int level);
++    uint32_t SampleMipmapped(const std::array<TextureSampler, 7> &levels, const MipSelector &mip, float s, float t, float q, uint16_t u, uint16_t v);
+     void ExpandClut(const GSDrawState &state, uint32_t *rgba);
+     uint32_t SampleTexture(const TextureSampler &sampler, float s, float t, float q, uint16_t u, uint16_t v);
+     static TextureAxis PrepareTextureAxis(float coordinate, int size, uint8_t mode, uint16_t regionMin, uint16_t regionMax, bool linear);
+@@ -360,6 +393,7 @@ private:
+     // change that top byte.
+     std::bitset<512> m_pendingFullTexturePages;
+     std::bitset<512> m_pendingTopWritePages;
++    std::bitset<512> m_pendingMipPages;
+     // A tracked batch samples pages it also draws (top bytes under RGB24/Z24 writes only), so it records
+     // reads and overwritten words to leave the texture page cache exactly as a serial draw would.
+     bool m_pendingTracked = false;
+@@ -377,6 +411,26 @@ private:
      mutable std::condition_variable m_queueReady;
      mutable std::condition_variable m_queueProgress;
      std::deque<Command> m_queue;
@@ -769,10 +1004,16 @@ index 25cd85d..c04b357 100644
      void sceCdSync(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime);
      void sceCdGetError(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime);
 diff --git a/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp b/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp
-index f42ccda..e259f5e 100644
+index f42ccda..cbae8bb 100644
 --- a/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp
 +++ b/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp
-@@ -15,6 +15,10 @@
+@@ -10,11 +10,16 @@
+ #include "ps2_log.h"
+ #include <atomic>
+ #include <algorithm>
++#include <limits>
+ #include <chrono>
+ #include <string>
  #if defined(__ARM_NEON)
  #include <arm_neon.h>
  #endif
@@ -783,7 +1024,7 @@ index f42ccda..e259f5e 100644
  #include <condition_variable>
  #include <functional>
  #include <thread>
-@@ -544,6 +548,22 @@ namespace
+@@ -544,6 +549,22 @@ namespace
          const uint32x4_t rounded = vreinterpretq_u32_s32(vcvtaq_s32_f32(vfmaq_n_f32(top, vsubq_f32(bottom, top), fy)));
          const uint8x8_t packed = vmovn_u16(vcombine_u16(vmovn_u32(rounded), vdup_n_u16(0)));
          return vget_lane_u32(vreinterpret_u32_u8(packed), 0);
@@ -806,7 +1047,7 @@ index f42ccda..e259f5e 100644
  #else
          uint32_t out = 0u;
          for (uint32_t shift = 0; shift < 32u; shift += 8u)
-@@ -555,6 +575,50 @@ namespace
+@@ -555,6 +576,50 @@ namespace
      }
  }
  
@@ -857,7 +1098,7 @@ index f42ccda..e259f5e 100644
  namespace
  {
      static constexpr uint32_t kDefaultDisplayWidth = 640u;
-@@ -873,7 +937,7 @@ namespace
+@@ -873,7 +938,7 @@ namespace
              // The EE game thread and the host window each need a core; 3D scenes are fill-rate bound and
              // keep scaling with every raster thread up to that (20 -> 27 vblanks/s on 8 cores going 4 -> 6).
              const uint32_t cores = std::max(1u, std::thread::hardware_concurrency());
@@ -866,7 +1107,7 @@ index f42ccda..e259f5e 100644
          }();
          return participants;
      }
-@@ -1058,6 +1122,14 @@ void GSCpuBackend::QueuePrimitive(const GSPrimitiveBatch &batch)
+@@ -1058,6 +1123,14 @@ void GSCpuBackend::QueuePrimitive(const GSPrimitiveBatch &batch)
  {
      const GSDrawState &state = batch.state;
      const auto &ctx = state.context;
@@ -881,7 +1122,56 @@ index f42ccda..e259f5e 100644
      const uint32_t maxX = ctx.scissor.x1;
      const uint32_t maxY = ctx.scissor.y1;
      const uint32_t fbw = std::max<u32>(ctx.frame.fbw, 1u);
-@@ -1192,6 +1264,11 @@ void GSCpuBackend::QueuePrimitive(const GSPrimitiveBatch &batch)
+@@ -1092,6 +1165,39 @@ void GSCpuBackend::QueuePrimitive(const GSPrimitiveBatch &batch)
+         DrawPrimitive(batch);
+         return;
+     }
++    // The smaller levels of a mipmapped texture. Levels are never drawn to in practice, so anything that
++    // overlaps them simply runs in order instead of being tracked.
++    std::array<PageSpan, 7> mips{};
++    int mipCount = 0;
++    if (state.prim.tme && UsesMipmaps(state))
++    {
++        TextureSampler level{};
++        level.state = &state;
++        const int maxLevel = std::min(static_cast<int>((ctx.tex1 >> 2) & 0x7u), 6);
++        for (int i = 1; i <= maxLevel; ++i)
++        {
++            level.texW = state.textureWidth;
++            level.texH = state.textureHeight;
++            SelectMipLevel(level, i);
++            const uint32_t extentU = (ctx.clamp & 0x2u) != 0u ? 1024u >> i : static_cast<uint32_t>(level.texW);
++            const uint32_t extentV = ((ctx.clamp >> 2) & 0x2u) != 0u ? 1024u >> i : static_cast<uint32_t>(level.texH);
++            mips[static_cast<size_t>(mipCount++)] = pageSpan(level.tbp0, level.tbw, ctx.tex0.psm, 0u, 0u, extentU - 1u, extentV - 1u);
++        }
++        bool drawAlone = false;
++        for (int i = 0; i < mipCount; ++i)
++        {
++            const PageSpan &mip = mips[static_cast<size_t>(i)];
++            drawAlone = drawAlone || spansOverlap(mip, frame) || spansOverlap(mip, depth) || anyPage(m_pendingWritePages, mip);
++        }
++        if (drawAlone)
++        {
++            FlushPendingUnlocked(FlushReason::DrawAlone);
++            DrawPrimitive(batch);
++            return;
++        }
++    }
++    if (!m_pending.empty() && (anyPage(m_pendingMipPages, frame) || anyPage(m_pendingMipPages, depth)))
++        FlushPendingUnlocked(FlushReason::WritesPendingReads);
+     const bool selfAlias = texture.count != 0u && (spansOverlap(texture, frame) || spansOverlap(texture, depth));
+     // Tracked batches log overwritten words through direct target addressing, and rely on every
+     // primitive reading a texel before writing a pixel and on all of them writing the same pages.
+@@ -1176,6 +1282,8 @@ void GSCpuBackend::QueuePrimitive(const GSPrimitiveBatch &batch)
+     markPages(m_pendingTexturePages, texture);
+     if (!topReader)
+         markPages(m_pendingFullTexturePages, texture);
++    for (int i = 0; i < mipCount; ++i)
++        markPages(m_pendingMipPages, mips[static_cast<size_t>(i)]);
+     int32_t clutIndex = -1;
+     if (state.prim.tme && (isFourBitIndexedPsm(ctx.tex0.psm) || isEightBitIndexedPsm(ctx.tex0.psm)))
+     {
+@@ -1192,6 +1300,11 @@ void GSCpuBackend::QueuePrimitive(const GSPrimitiveBatch &batch)
          }
          clutIndex = static_cast<int32_t>(m_pendingCluts.size() - 1u);
      }
@@ -893,7 +1183,15 @@ index f42ccda..e259f5e 100644
      m_pendingClutIndex.push_back(clutIndex);
      m_pending.push_back(batch);
      const PixelBounds bounds = primitiveBounds(batch);
-@@ -1528,6 +1605,15 @@ namespace
+@@ -1217,6 +1330,7 @@ void GSCpuBackend::ClearPendingUnlocked()
+     m_pendingDepthPages.reset();
+     m_pendingFullTexturePages.reset();
+     m_pendingTopWritePages.reset();
++    m_pendingMipPages.reset();
+     m_pendingTracked = false;
+     m_pendingTrackable = true;
+     m_pendingPixels = 0u;
+@@ -1528,6 +1642,15 @@ namespace
  {
      // Bounds the backlog: the producer waits rather than queueing several frames of geometry.
      constexpr size_t kMaxQueuedCommands = 2048u;
@@ -909,7 +1207,7 @@ index f42ccda..e259f5e 100644
  }
  
  void GSCpuBackend::SetAsync(bool enabled)
-@@ -1561,11 +1647,46 @@ void GSCpuBackend::SetDisplayRegisters(const GSRegisters *regs)
+@@ -1561,11 +1684,46 @@ void GSCpuBackend::SetDisplayRegisters(const GSRegisters *regs)
      m_lastQueuedVSync = regs ? regs->vsyncTick.load(std::memory_order_acquire) : 0u;
  }
  
@@ -957,7 +1255,7 @@ index f42ccda..e259f5e 100644
          // Nothing was queued since the vblank, so this stream position is the vblank itself.
          if (m_displayRegs)
          {
-@@ -1597,6 +1718,7 @@ void GSCpuBackend::WaitForQueue() const
+@@ -1597,6 +1755,7 @@ void GSCpuBackend::WaitForQueue() const
  {
      if (!m_async)
          return;
@@ -965,7 +1263,7 @@ index f42ccda..e259f5e 100644
      std::unique_lock<std::mutex> lock(m_queueMutex);
      const uint64_t target = m_queueSubmitted;
      m_queueProgress.wait(lock, [this, target]() { return m_queueCompleted >= target; });
-@@ -1615,6 +1737,7 @@ void GSCpuBackend::RunQueue()
+@@ -1615,6 +1774,7 @@ void GSCpuBackend::RunQueue()
              if (m_queue.empty())
                  return;
              work.swap(m_queue);
@@ -973,7 +1271,7 @@ index f42ccda..e259f5e 100644
          }
          m_queueProgress.notify_all();
          for (Command &command : work)
-@@ -1631,6 +1754,11 @@ void GSCpuBackend::RunQueue()
+@@ -1631,6 +1791,11 @@ void GSCpuBackend::RunQueue()
              // Readers wait on completed commands, so batches still queued would hold them up needlessly.
              std::lock_guard<std::mutex> lock(m_queueMutex);
              ++m_queueCompleted;
@@ -985,7 +1283,7 @@ index f42ccda..e259f5e 100644
          }
          bool idle = false;
          {
-@@ -1676,7 +1804,7 @@ void GSCpuBackend::Execute(Command &command)
+@@ -1676,7 +1841,7 @@ void GSCpuBackend::Execute(Command &command)
      switch (command.kind)
      {
      case Command::Kind::Submit:
@@ -994,7 +1292,7 @@ index f42ccda..e259f5e 100644
          break;
      case Command::Kind::LoadClut:
          LoadClutNow(command.tex0, command.texclut);
-@@ -1721,12 +1849,17 @@ void GSCpuBackend::Submit(const GSPrimitiveBatch &batch)
+@@ -1721,12 +1886,17 @@ void GSCpuBackend::Submit(const GSPrimitiveBatch &batch)
          SubmitNow(batch);
          return;
      }
@@ -1017,7 +1315,7 @@ index f42ccda..e259f5e 100644
  }
  
  void GSCpuBackend::LoadClut(const GSTex0Reg &tex0, const GSTexClutReg &texclut)
-@@ -1777,6 +1910,8 @@ void GSCpuBackend::Flush()
+@@ -1777,6 +1947,8 @@ void GSCpuBackend::Flush()
      // waiting is left to Sync and to the readers.
      if (!m_async)
          FlushNow();
@@ -1026,7 +1324,7 @@ index f42ccda..e259f5e 100644
  }
  
  void GSCpuBackend::TextureFlush()
-@@ -1898,6 +2033,18 @@ void GSCpuBackend::ResetUnlocked()
+@@ -1898,6 +2070,18 @@ void GSCpuBackend::ResetUnlocked()
  void GSCpuBackend::SubmitNow(const GSPrimitiveBatch &batch)
  {
      std::lock_guard<std::mutex> lock(m_mutex);
@@ -1045,7 +1343,7 @@ index f42ccda..e259f5e 100644
      if (!m_vram || batch.vertexCount == 0u)
          return;
      if (gsStatsEnabled())
-@@ -2094,6 +2241,12 @@ void GSCpuBackend::SnapshotVramNow(std::vector<uint8_t> &out) const
+@@ -2094,6 +2278,12 @@ void GSCpuBackend::SnapshotVramNow(std::vector<uint8_t> &out) const
  
  void GSCpuBackend::CaptureFrameNow(const GSPresentationRequest &display)
  {
@@ -1058,7 +1356,7 @@ index f42ccda..e259f5e 100644
      {
          std::lock_guard<std::mutex> lock(m_mutex);
          FlushPendingUnlocked(FlushReason::Capture);
-@@ -2810,6 +2963,30 @@ uint32_t GSCpuBackend::WriteSpanFor(const PixelPipeline &pipe, int y, SpanPixels
+@@ -2810,6 +3000,30 @@ uint32_t GSCpuBackend::WriteSpanFor(const PixelPipeline &pipe, int y, SpanPixels
                  blendB[i + k] = static_cast<uint8_t>(bbv[k]);
              }
          }
@@ -1089,7 +1387,146 @@ index f42ccda..e259f5e 100644
  #endif
          for (; i < n; ++i)
          {
-@@ -3495,17 +3672,124 @@ void GSCpuBackend::DrawTriangle(const GSPrimitiveBatch &batch, const RasterConte
+@@ -3057,6 +3271,64 @@ GSCpuBackend::TextureSampler GSCpuBackend::MakeTextureSampler(const GSDrawState
+     return sampler;
+ }
+ 
++bool GSCpuBackend::UsesMipmaps(const GSDrawState &state)
++{
++    const uint64_t tex1 = state.context.tex1;
++    const uint32_t mmin = static_cast<uint32_t>((tex1 >> 6) & 0x7u);
++    return ((tex1 >> 2) & 0x7u) != 0u && mmin >= 2u && mmin <= 5u;
++}
++
++GSCpuBackend::MipSelector GSCpuBackend::MakeMipSelector(const GSDrawState &state)
++{
++    MipSelector selector{};
++    if (!UsesMipmaps(state))
++        return selector;
++    // LOD = K, or (log2(1/|Q|) << L) + K. Rounding to the nearest level is solved here for |Q|, so choosing
++    // a level per pixel is a comparison. When levels are blended, level n is reached at LOD > n - 1 instead.
++    const uint64_t tex1 = state.context.tex1;
++    thread_local uint64_t cachedTex1 = 0u;
++    thread_local bool cachedFixed = false;
++    thread_local MipSelector cached{};
++    const bool fixed = (tex1 & 1u) != 0u || state.prim.fst;
++    if (cached.maxLevel == 0 || cachedTex1 != tex1 || cachedFixed != fixed)
++    {
++        const float k = static_cast<float>(static_cast<int32_t>(static_cast<uint32_t>(tex1 >> 32) << 20) >> 20) / 16.0f;
++        const float scale = static_cast<float>(1u << ((tex1 >> 19) & 0x3u));
++        cached.maxLevel = std::min(static_cast<int>((tex1 >> 2) & 0x7u), 6);
++        cached.blend = ((tex1 >> 6) & 1u) != 0u;
++        cached.k = k;
++        cached.scale = fixed ? 0.0f : scale;
++        for (int level = 1; level <= cached.maxLevel; ++level)
++        {
++            const float needed = static_cast<float>(level) - (cached.blend ? 1.0f : 0.5f);
++            cached.threshold[static_cast<size_t>(level)] =
++                fixed ? (k >= needed ? std::numeric_limits<float>::infinity() : -1.0f) : std::exp2((k - needed) / scale);
++        }
++        cachedTex1 = tex1;
++        cachedFixed = fixed;
++    }
++    selector = cached;
++    return selector;
++}
++
++void GSCpuBackend::SelectMipLevel(TextureSampler &sampler, int level)
++{
++    if (level <= 0)
++        return;
++    const auto &ctx = sampler.state->context;
++    const uint64_t registers = level <= 3 ? ctx.miptbp1 : ctx.miptbp2;
++    const uint32_t shift = static_cast<uint32_t>((level - 1) % 3) * 20u;
++    sampler.tbp0 = static_cast<uint32_t>((registers >> shift) & 0x3FFFu);
++    sampler.tbw = static_cast<uint32_t>((registers >> (shift + 14u)) & 0x3Fu);
++    sampler.texW = std::max(sampler.texW >> level, 1);
++    sampler.texH = std::max(sampler.texH >> level, 1);
++    sampler.minU = static_cast<uint16_t>(sampler.minU >> level);
++    sampler.maxU = static_cast<uint16_t>(sampler.maxU >> level);
++    sampler.minV = static_cast<uint16_t>(sampler.minV >> level);
++    sampler.maxV = static_cast<uint16_t>(sampler.maxV >> level);
++    sampler.uvScale = 1.0f / static_cast<float>(16 << level);
++}
++
+ // The triangle rasterizer has a batched path and a per-pixel path that must write the same pixels, and
+ // row-band parallel drawing must match serial drawing. Fast floating-point math lets the compiler round
+ // the same interpolation differently in each path, so these functions keep strict IEEE semantics.
+@@ -3072,8 +3344,8 @@ uint32_t GSCpuBackend::SampleTexture(const TextureSampler &sampler, float s, flo
+     float texUf, texVf;
+     if (sampler.state->prim.fst)
+     {
+-        texUf = static_cast<float>(u) / 16.0f;
+-        texVf = static_cast<float>(v) / 16.0f;
++        texUf = static_cast<float>(u) * sampler.uvScale;
++        texVf = static_cast<float>(v) * sampler.uvScale;
+     }
+     else
+     {
+@@ -3087,6 +3359,25 @@ uint32_t GSCpuBackend::SampleTexture(const TextureSampler &sampler, float s, flo
+                              PrepareTextureAxis(texVf, texH, sampler.wrapV, sampler.minV, sampler.maxV, sampler.linear));
+ }
+ 
++uint32_t GSCpuBackend::SampleMipmapped(const std::array<TextureSampler, 7> &levels, const MipSelector &mip, float s, float t, float q, uint16_t u, uint16_t v)
++{
++    const int level = mip.level(q);
++    if (!mip.blend || level == 0)
++        return SampleTexture(levels[static_cast<size_t>(level)], s, t, q, u, v);
++    const float lod = mip.k - (mip.scale != 0.0f ? std::log2(std::max(std::fabs(q), std::numeric_limits<float>::min())) * mip.scale : 0.0f);
++    const int weight = clampInt(static_cast<int>((lod - static_cast<float>(level - 1)) * 128.0f), 0, 128);
++    const uint32_t nearTexel = SampleTexture(levels[static_cast<size_t>(level) - 1u], s, t, q, u, v);
++    const uint32_t farTexel = SampleTexture(levels[static_cast<size_t>(level)], s, t, q, u, v);
++    uint32_t blended = 0u;
++    for (uint32_t shift = 0u; shift < 32u; shift += 8u)
++    {
++        const int from = static_cast<int>((nearTexel >> shift) & 0xFFu);
++        const int to = static_cast<int>((farTexel >> shift) & 0xFFu);
++        blended |= static_cast<uint32_t>(from + (((to - from) * weight) >> 7)) << shift;
++    }
++    return blended;
++}
++
+ GSCpuBackend::TextureAxis GSCpuBackend::PrepareTextureAxis(float coordinate, int size, uint8_t mode, uint16_t regionMin, uint16_t regionMax, bool linear)
+ {
+     TextureAxis axis{};
+@@ -3410,7 +3701,35 @@ void GSCpuBackend::DrawTriangle(const GSPrimitiveBatch &batch, const RasterConte
+     if (raster.firstRow(minY) > raster.lastRow(maxY))
+         return;
+     const PixelPipeline pipe = MakePixelPipeline(state, raster);
+-    const TextureSampler sampler = state.prim.tme ? MakeTextureSampler(state, *raster.cache, raster.clut) : TextureSampler{};
++    TextureSampler sampler = state.prim.tme ? MakeTextureSampler(state, *raster.cache, raster.clut) : TextureSampler{};
++    // Most triangles stay on one level, and then only the sampler changes. The rest choose it per pixel.
++    MipSelector mip = state.prim.tme ? MakeMipSelector(state) : MipSelector{};
++    bool mixedLevels = false;
++    std::array<TextureSampler, 7> levels;
++    if (mip.maxLevel != 0)
++    {
++        const bool sameSign = (v0.q > 0.0f && v1.q > 0.0f && v2.q > 0.0f) || (v0.q < 0.0f && v1.q < 0.0f && v2.q < 0.0f);
++        const float nearest = std::max({std::fabs(v0.q), std::fabs(v1.q), std::fabs(v2.q)});
++        const float farthest = sameSign ? std::min({std::fabs(v0.q), std::fabs(v1.q), std::fabs(v2.q)}) : 0.0f;
++        // Pixels just past an edge extrapolate slightly, hence the margin.
++        const float margin = (nearest - farthest) * 1.0e-3f;
++        const int first = mip.level(nearest + margin);
++        const int last = mip.level(std::max(farthest - margin, 0.0f));
++        if (first == last && (!mip.blend || last == 0))
++        {
++            SelectMipLevel(sampler, first);
++        }
++        else
++        {
++            mixedLevels = true;
++            for (int level = 0; level <= last; ++level)
++            {
++                levels[static_cast<size_t>(level)] = sampler;
++                SelectMipLevel(levels[static_cast<size_t>(level)], level);
++            }
++            mip.maxLevel = last;
++        }
++    }
+ 
+     float denom = (fy1 - fy2) * (fx0 - fx2) + (fx2 - fx1) * (fy0 - fy2);
+     if (std::fabs(denom) < 0.001f)
+@@ -3495,17 +3814,124 @@ void GSCpuBackend::DrawTriangle(const GSPrimitiveBatch &batch, const RasterConte
              // row lets independent pixels overlap. Batched primitives never sample anything their batch's
              // writes change, so sampling a chunk before writing it reads the same texels, in the same order.
              constexpr int kChunk = 32;
@@ -1178,8 +1615,8 @@ index f42ccda..e259f5e 100644
 +                            const __m256i low = _mm256_set1_epi32(0xFFFF);
 +                            const __m256i fixedU = _mm256_and_si256(_mm256_cvttps_epi32(interpolate(v0.u, v1.u, v2.u, w0, w1, w2)), low);
 +                            const __m256i fixedV = _mm256_and_si256(_mm256_cvttps_epi32(interpolate(v0.v, v1.v, v2.v, w0, w1, w2)), low);
-+                            texelU = _mm256_mul_ps(_mm256_cvtepi32_ps(fixedU), _mm256_set1_ps(1.0f / 16.0f));
-+                            texelV = _mm256_mul_ps(_mm256_cvtepi32_ps(fixedV), _mm256_set1_ps(1.0f / 16.0f));
++                            texelU = _mm256_mul_ps(_mm256_cvtepi32_ps(fixedU), _mm256_set1_ps(sampler.uvScale));
++                            texelV = _mm256_mul_ps(_mm256_cvtepi32_ps(fixedV), _mm256_set1_ps(sampler.uvScale));
 +                        }
 +                        else
 +                        {
@@ -1219,7 +1656,18 @@ index f42ccda..e259f5e 100644
                  for (int x = chunkX; x <= chunkEnd; ++x)
                  {
                      float px = static_cast<float>(x) + 0.5f;
-@@ -3545,6 +3829,7 @@ void GSCpuBackend::DrawTriangle(const GSPrimitiveBatch &batch, const RasterConte
+@@ -3530,8 +3956,8 @@ void GSCpuBackend::DrawTriangle(const GSPrimitiveBatch &batch, const RasterConte
+                     {
+                         const uint16_t iu = static_cast<uint16_t>(v0.u * w0 + v1.u * w1 + v2.u * w2);
+                         const uint16_t iv = static_cast<uint16_t>(v0.v * w0 + v1.v * w1 + v2.v * w2);
+-                        texUf = static_cast<float>(iu) / 16.0f;
+-                        texVf = static_cast<float>(iv) / 16.0f;
++                        texUf = static_cast<float>(iu) * sampler.uvScale;
++                        texVf = static_cast<float>(iv) * sampler.uvScale;
+                     }
+                     else
+                     {
+@@ -3545,9 +3971,24 @@ void GSCpuBackend::DrawTriangle(const GSPrimitiveBatch &batch, const RasterConte
                      axesU[i] = PrepareTextureAxis(texUf, sampler.texW, sampler.wrapU, sampler.minU, sampler.maxU, sampler.linear);
                      axesV[i] = PrepareTextureAxis(texVf, sampler.texH, sampler.wrapV, sampler.minV, sampler.maxV, sampler.linear);
                  }
@@ -1227,7 +1675,24 @@ index f42ccda..e259f5e 100644
                  for (int i = 0; i < count; ++i)
                  {
                      raster.beginSample(y, xs[i]);
-@@ -3558,6 +3843,70 @@ void GSCpuBackend::DrawTriangle(const GSPrimitiveBatch &batch, const RasterConte
++                    if (mixedLevels)
++                    {
++                        const float w0 = w0s[i], w1 = w1s[i], w2 = w2s[i];
++                        const float iq = v0.q * w0 + v1.q * w1 + v2.q * w2;
++                        if (mip.level(iq) != 0)
++                        {
++                            texels[i] = SampleMipmapped(levels, mip, v0.s * w0 + v1.s * w1 + v2.s * w2,
++                                                        v0.t * w0 + v1.t * w1 + v2.t * w2, iq,
++                                                        static_cast<uint16_t>(v0.u * w0 + v1.u * w1 + v2.u * w2),
++                                                        static_cast<uint16_t>(v0.v * w0 + v1.v * w1 + v2.v * w2));
++                            raster.sampled(y, xs[i]);
++                            continue;
++                        }
++                    }
+                     texels[i] = SampleTextureAxes(sampler, axesU[i], axesV[i]);
+                     raster.sampled(y, xs[i]);
+                 }
+@@ -3558,6 +3999,70 @@ void GSCpuBackend::DrawTriangle(const GSPrimitiveBatch &batch, const RasterConte
                  constexpr bool staged = kFrame != kAnyTarget && kDepth != kAnyTarget;
                  SpanPixels span;
                  span.count = 0;
@@ -1298,7 +1763,16 @@ index f42ccda..e259f5e 100644
                  for (int i = 0; i < count; ++i)
                  {
                      const float w0 = w0s[i], w1 = w1s[i], w2 = w2s[i];
-@@ -4252,7 +4601,9 @@ PresentationFrame GSCpuBackend::PresentFromLocalMemory(const GSPresentationReque
+@@ -3661,7 +4166,7 @@ void GSCpuBackend::DrawTriangle(const GSPrimitiveBatch &batch, const RasterConte
+                 }
+ 
+                 raster.beginSample(y, x);
+-                uint32_t texel = SampleTexture(sampler, is, it, iq, iu, iv);
++                uint32_t texel = mixedLevels ? SampleMipmapped(levels, mip, is, it, iq, iu, iv) : SampleTexture(sampler, is, it, iq, iu, iv);
+                 raster.sampled(y, x);
+ 
+                 uint8_t tr = static_cast<uint8_t>(texel & 0xFF);
+@@ -4252,7 +4757,9 @@ PresentationFrame GSCpuBackend::PresentFromLocalMemory(const GSPresentationReque
      // In interlaced field mode (SMODE2 INT=1, FFMD=0) each field reads alternate lines of the same
      // full-height buffer and a TV shows both, so the host presents the whole buffer instead of
      // line-doubling one field, which halved the vertical resolution.
@@ -1309,7 +1783,7 @@ index f42ccda..e259f5e 100644
      const GSFrameReg displayFrame1 = decodeDisplayFrame(request.dispfb1);
      const GSFrameReg displayFrame2 = decodeDisplayFrame(request.dispfb2);
      const GSDisplayReadOrigin origin1 = decodeDisplayReadOrigin(request.dispfb1);
-@@ -4260,6 +4611,11 @@ PresentationFrame GSCpuBackend::PresentFromLocalMemory(const GSPresentationReque
+@@ -4260,6 +4767,11 @@ PresentationFrame GSCpuBackend::PresentFromLocalMemory(const GSPresentationReque
      uint32_t width1 = 0u, height1 = 0u, width2 = 0u, height2 = 0u;
      decodeDisplaySize(request.display1, width1, height1);
      decodeDisplaySize(request.display2, width2, height2);
