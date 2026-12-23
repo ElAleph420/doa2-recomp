@@ -1,0 +1,282 @@
+diff --git a/ps2xIOP/include/ps2x/iop/iop_host.h b/ps2xIOP/include/ps2x/iop/iop_host.h
+index da2bcbf..567ad6c 100644
+--- a/ps2xIOP/include/ps2x/iop/iop_host.h
++++ b/ps2xIOP/include/ps2x/iop/iop_host.h
+@@ -114,6 +114,17 @@ namespace ps2x::iop
+                                   size_t &bytesRead) = 0;
+         virtual void closeHostFile(uint64_t handle) = 0;
+ 
++        // Reads sectors the EE resolved through sceCdSearchFile. Both processors must agree on the
++        // disc layout: games pass those positions to their own IOP drivers. Returns false when the
++        // position does not belong to a file the EE has located.
++        virtual bool readDiscSectors(uint32_t lsn, uint32_t sectors, void *destination)
++        {
++            (void)lsn;
++            (void)sectors;
++            (void)destination;
++            return false;
++        }
++
+         virtual int32_t memoryCard(const MemoryCardRequest &request) = 0;
+ 
+         virtual bool hasGuestFunction(uint32_t address) const = 0;
+diff --git a/ps2xIOP/src/emulator/imports/iop_cdvd.cpp b/ps2xIOP/src/emulator/imports/iop_cdvd.cpp
+index 8589e09..3000905 100644
+--- a/ps2xIOP/src/emulator/imports/iop_cdvd.cpp
++++ b/ps2xIOP/src/emulator/imports/iop_cdvd.cpp
+@@ -297,6 +297,10 @@ namespace ps2x::iop::detail
+                 return true;
+             }
+ 
++            case 44: // sceCdGetReadPos: reads finish immediately, so nothing is ever in flight
++                cpu.gpr[2] = 0u;
++                return true;
++
+             case 50: // sceCdSC
+             {
+                 const int32_t code = static_cast<int32_t>(a0);
+@@ -698,9 +702,9 @@ namespace ps2x::iop::detail
+             const size_t byteCount = static_cast<size_t>(byteCount64);
+             std::vector<uint8_t> bytes(byteCount, 0u);
+ 
+-            bool read = false;
++            bool read = host.readDiscSectors(lsn, sectors, bytes.data());
+             const std::string imagePath = host.hostPath(HostPathKind::CdImage);
+-            if (!imagePath.empty())
++            if (!read && !imagePath.empty())
+             {
+                 if (imageHandle == 0u)
+                     imageHandle = host.openHostFile(imagePath);
+diff --git a/ps2xRuntime/include/runtime/ps2_memory.h b/ps2xRuntime/include/runtime/ps2_memory.h
+index 09f3d9c..abb199a 100644
+--- a/ps2xRuntime/include/runtime/ps2_memory.h
++++ b/ps2xRuntime/include/runtime/ps2_memory.h
+@@ -466,6 +466,20 @@ public:
+     void serviceIpuDma();
+     bool appendDmaSource(uint32_t address, uint32_t bytes, std::vector<uint8_t> &out) const;
+     void completeDmacChannel(uint32_t channelBase, uint32_t cause);
++
++    // Memory FIFO (D_CTRL.MFD, D_RBOR, D_RBSR): fromSPR fills a ring buffer that VIF1 or GIF drains.
++    struct DmaRing
++    {
++        uint32_t base = 0u;
++        uint32_t size = 0u;
++        uint32_t writePosition = 0u;
++        uint32_t mask() const { return size - 16u; }
++        // One quadword past the end still belongs to the ring: it wraps to the start.
++        bool contains(uint32_t address) const { return size != 0u && address >= base && address <= base + size; }
++        uint32_t wrap(uint32_t address) const { return base | (address & mask()); }
++    };
++    uint32_t dmaRingDrainChannel();
++    DmaRing dmaRingForDrain(uint32_t channelBase);
+     size_t pullToIpu(uint8_t *destination, size_t maxQuadwords);
+     bool processToScratchpadChain(uint32_t chcr);
+     // DMAC stall control (D_CTRL.STS/STD, D_STADR): sources advance D_STADR, drains park on REFS tags beyond it.
+diff --git a/ps2xRuntime/src/lib/Kernel/Stubs/CD.cpp b/ps2xRuntime/src/lib/Kernel/Stubs/CD.cpp
+index f6f3e41..ab4589d 100644
+--- a/ps2xRuntime/src/lib/Kernel/Stubs/CD.cpp
++++ b/ps2xRuntime/src/lib/Kernel/Stubs/CD.cpp
+@@ -204,6 +204,20 @@ namespace ps2_stubs
+         return snapshot;
+     }
+ 
++    bool readLocatedCdSectors(uint32_t lbn, uint32_t sectors, uint8_t *destination)
++    {
++        CdFileEntry entry{};
++        if (!destination || !findRegisteredCdFileForLbn(lbn, entry) ||
++            sectors > entry.baseLbn + entry.sectors - lbn)
++        {
++            return false;
++        }
++        return readHostRange(entry.hostPath,
++                             static_cast<uint64_t>(lbn - entry.baseLbn) * kCdSectorSize,
++                             destination,
++                             static_cast<size_t>(sectors) * kCdSectorSize);
++    }
++
+     void sceCdRead(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+     {
+         const uint32_t a0 = getRegU32(ctx, 4); // usually lbn
+diff --git a/ps2xRuntime/src/lib/Kernel/Stubs/CD.h b/ps2xRuntime/src/lib/Kernel/Stubs/CD.h
+index 25cd85d..c04b357 100644
+--- a/ps2xRuntime/src/lib/Kernel/Stubs/CD.h
++++ b/ps2xRuntime/src/lib/Kernel/Stubs/CD.h
+@@ -40,6 +40,8 @@ namespace ps2_stubs
+     };
+ 
+     CdDebugSnapshot getCdDebugSnapshot();
++    // Reads sectors of a file already located by sceCdSearchFile; false for any other position.
++    bool readLocatedCdSectors(uint32_t lbn, uint32_t sectors, uint8_t *destination);
+     void sceCdRead(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime);
+     void sceCdSync(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime);
+     void sceCdGetError(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime);
+diff --git a/ps2xRuntime/src/lib/ps2_iop_host.cpp b/ps2xRuntime/src/lib/ps2_iop_host.cpp
+index 113b1b2..19a953f 100644
+--- a/ps2xRuntime/src/lib/ps2_iop_host.cpp
++++ b/ps2xRuntime/src/lib/ps2_iop_host.cpp
+@@ -3,6 +3,7 @@
+ #include "ps2_runtime.h"
+ #include "ps2_stubs.h"
+ #include "Kernel/Stubs/SIF.h"
++#include "Kernel/Stubs/CD.h"
+ #include "runtime/ps2_memory.h"
+ #include "Kernel/Stubs/MemoryCard.h"
+ #include "Kernel/Syscalls/Common.h"
+@@ -291,6 +292,11 @@ std::string PS2IopHostAdapter::hostPath(ps2x::iop::HostPathKind kind) const
+     }
+ }
+ 
++bool PS2IopHostAdapter::readDiscSectors(uint32_t lsn, uint32_t sectors, void *destination)
++{
++    return ps2_stubs::readLocatedCdSectors(lsn, sectors, static_cast<uint8_t *>(destination));
++}
++
+ std::string PS2IopHostAdapter::translateGuestPath(std::string_view path) const
+ {
+     const PS2Runtime::IoPaths &paths = PS2Runtime::getIoPaths();
+diff --git a/ps2xRuntime/src/lib/ps2_iop_host.h b/ps2xRuntime/src/lib/ps2_iop_host.h
+index ebe81e7..bb1fff6 100644
+--- a/ps2xRuntime/src/lib/ps2_iop_host.h
++++ b/ps2xRuntime/src/lib/ps2_iop_host.h
+@@ -64,6 +64,7 @@ public:
+     void audioOutput(const int16_t *samples, size_t frames) override;
+ 
+     std::string hostPath(ps2x::iop::HostPathKind kind) const override;
++    bool readDiscSectors(uint32_t lsn, uint32_t sectors, void *destination) override;
+     std::string translateGuestPath(std::string_view path) const override;
+     uint64_t openHostFile(std::string_view path) override;
+     bool hostFileSize(uint64_t handle, uint64_t &size) const override;
+diff --git a/ps2xRuntime/src/lib/ps2_memory.cpp b/ps2xRuntime/src/lib/ps2_memory.cpp
+index eeb72bc..bc50338 100644
+--- a/ps2xRuntime/src/lib/ps2_memory.cpp
++++ b/ps2xRuntime/src/lib/ps2_memory.cpp
+@@ -1442,8 +1442,21 @@ bool PS2Memory::writeIORegister(uint32_t address, uint32_t value)
+                     if (m_stalledDrainChannel == channelBase)
+                         m_stalledDrainChannel = 0u;
+ 
++                    const DmaRing ring = dmaRingForDrain(channelBase);
++
+                     while (tagsProcessed < kMaxChainTags)
+                     {
++                        const bool tagInRing = ring.contains(tagAddr);
++                        if (tagInRing)
++                        {
++                            tagAddr = ring.wrap(tagAddr);
++                            // MFIFO empty: the channel keeps running and waits for the next fromSPR transfer.
++                            if (tagAddr == ring.writePosition)
++                            {
++                                stalled = true;
++                                break;
++                            }
++                        }
+                         const uint32_t currentTagAddr = tagAddr;
+                         const bool tagInSPR = isScratchpad(tagAddr);
+                         uint32_t physTag = 0;
+@@ -1550,6 +1563,21 @@ bool PS2Memory::writeIORegister(uint32_t address, uint32_t value)
+                             break;
+                         }
+ 
++                        if (tagInRing)
++                        {
++                            const bool payloadInRing = dataAddr == currentTagAddr + 16u;
++                            const uint32_t needed = 16u + (payloadInRing ? static_cast<uint32_t>(tagQwc) * 16u : 0u);
++                            if (needed > ((ring.writePosition - currentTagAddr) & ring.mask()))
++                            {
++                                // The producer has not written the whole payload yet: retry this tag later.
++                                tagAddr = currentTagAddr;
++                                stalled = true;
++                                break;
++                            }
++                            if (ring.contains(tagAddr))
++                                tagAddr = ring.wrap(tagAddr);
++                        }
++
+                         if (id == 4u && hasPayload && dmaStallBlocks(channelBase, dataAddr, tagQwc))
+                         {
+                             // REFS reads past what the stall source has written: park on this tag until D_STADR moves.
+@@ -1561,7 +1589,16 @@ bool PS2Memory::writeIORegister(uint32_t address, uint32_t value)
+                         if (transferTagData)
+                             appendVifTagData(currentTagAddr);
+ 
+-                        if (hasPayload)
++                        if (hasPayload && tagInRing && dataAddr == currentTagAddr + 16u)
++                        {
++                            const uint32_t first = ring.wrap(dataAddr);
++                            const uint32_t untilEnd = (ring.base + ring.size - first) / 16u;
++                            const uint32_t head = std::min<uint32_t>(tagQwc, untilEnd);
++                            appendData(first, head);
++                            if (tagQwc > head)
++                                appendData(ring.base, tagQwc - head);
++                        }
++                        else if (hasPayload)
+                             appendData(dataAddr, tagQwc);
+                         if (irq && tieEnabled)
+                             endChain = true;
+@@ -1662,10 +1699,36 @@ bool PS2Memory::tryProcessScratchpadDma(uint32_t channelBase, uint32_t chcr)
+         return false;
+     }
+ 
++    const bool fromScratchpad = channelBase == kSprFromChannel;
++    if (fromScratchpad)
++    {
++        const uint32_t drainChannel = dmaRingDrainChannel();
++        const DmaRing ring = dmaRingForDrain(drainChannel);
++        if (ring.size != 0u)
++        {
++            uint32_t source = originalSadr;
++            uint32_t target = ring.wrap(originalMadr);
++            for (uint32_t quad = 0u; quad < qwc; ++quad)
++            {
++                std::memcpy(m_rdram + target, m_scratchpad + source, 16u);
++                markModified(target, 16u);
++                source = (source + 16u) & (PS2_SCRATCHPAD_SIZE - 1u);
++                target = ring.wrap(target + 16u);
++            }
++            m_ioRegisters[channelBase + 0x10u] = target;
++            m_ioRegisters[channelBase + 0x20u] = 0u;
++            m_ioRegisters[channelBase + 0x80u] = source;
++            completeDmacChannel(channelBase, 8u);
++            // Wake the drain if it was waiting on an empty ring.
++            if (m_stalledDrainChannel == drainChannel && (m_ioRegisters[drainChannel] & 0x100u) != 0u)
++                writeIORegister(drainChannel, m_ioRegisters[drainChannel]);
++            return true;
++        }
++    }
++
+     if (mainOffset > PS2_RAM_SIZE || byteCount > PS2_RAM_SIZE - mainOffset)
+         return false;
+ 
+-    const bool fromScratchpad = channelBase == kSprFromChannel;
+     uint32_t scratchOffset = originalSadr;
+     uint32_t bytesLeft = byteCount;
+     uint32_t copied = 0u;
+@@ -1697,6 +1760,29 @@ bool PS2Memory::tryProcessScratchpadDma(uint32_t channelBase, uint32_t chcr)
+     return true;
+ }
+ 
++uint32_t PS2Memory::dmaRingDrainChannel()
++{
++    // D_CTRL.MFD selects which channel drains the memory FIFO filled by fromSPR.
++    const auto it = m_ioRegisters.find(0x1000E000u);
++    const uint32_t mfd = it == m_ioRegisters.end() ? 0u : (it->second >> 2u) & 0x3u;
++    return mfd == 2u ? 0x10009000u : (mfd == 3u ? 0x1000A000u : 0u);
++}
++
++PS2Memory::DmaRing PS2Memory::dmaRingForDrain(uint32_t channelBase)
++{
++    DmaRing ring{};
++    if (channelBase == 0u || channelBase != dmaRingDrainChannel())
++        return ring;
++    const uint32_t sizeMask = m_ioRegisters[0x1000E040u] & 0x7FFFFFF0u;
++    const uint32_t base = m_ioRegisters[0x1000E050u] & 0x7FFFFFF0u;
++    if (base >= PS2_RAM_SIZE || sizeMask + 16u > PS2_RAM_SIZE - base)
++        return ring;
++    ring.base = base;
++    ring.size = sizeMask + 16u;
++    ring.writePosition = ring.wrap(m_ioRegisters[0x1000D010u]);
++    return ring;
++}
++
+ bool PS2Memory::dmaStallBlocks(uint32_t channelBase, uint32_t dataAddr, uint32_t qwc)
+ {
+     // D_CTRL.STD names the drain channel that honours D_STADR; REFS tags on it wait for the source.

@@ -2,7 +2,7 @@
 
 Port nativo para Windows de **Dead or Alive 2 (PlayStation 2)** mediante recompilación estática con [PS2Recomp](https://github.com/ran-j/PS2Recomp).
 
-> **Estado: análisis inicial. Todavía no es jugable.**
+> **Estado: arranca y muestra el logotipo de Tecmo, la selección de idioma y el aviso de la memory card. Todavía no es jugable.**
 
 Este repositorio **no incluye ningún archivo del juego** ni el código C++ generado a partir de él. Necesitas tu propia copia. Proyecto sin relación con los titulares de los derechos del juego.
 
@@ -24,8 +24,9 @@ Este repositorio **no incluye ningún archivo del juego** ni el código C++ gene
 
 - [x] Índice de los 1.655 archivos de `ROM_00.BIN`
 - [x] Primera traducción del ejecutable a C++
-- [ ] Compilación completa con el runtime
-- [ ] Arranque y menús
+- [x] Compilación completa con el runtime (Linux; falta probar en Windows)
+- [x] Arranque y primeras pantallas
+- [ ] Controles, título y menú principal
 - [ ] Un combate local completo
 - [ ] Juego original completo
 - [ ] Modo 1440p
@@ -49,6 +50,18 @@ ps2_recomp config/sces_500.03.toml
 ```
 
 Probado con PS2Recomp en el commit `d21b8ac6cdb50e76e9f5417619cc07d5b4b4dac9`.
+
+### Cambios en PS2Recomp
+
+Aplica el parche sobre ese commit antes de compilar el runtime:
+
+```
+git apply ../doa2-recomp/patches/0001-ps2recomp-doa2-boot.patch
+```
+
+- **Lecturas de disco:** el EE y el IOP comparten ahora las posiciones de los archivos. Sin esto, el driver de sonido no encontraba sus datos.
+- **MFIFO:** búfer circular entre `fromSPR` y VIF1/GIF, que el juego usa para enviar los gráficos.
+- **`sceCdGetReadPos`** en el IOP.
 
 ## Licencia
 
