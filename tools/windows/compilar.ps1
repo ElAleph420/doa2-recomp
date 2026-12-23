@@ -111,6 +111,8 @@ function PrepararPs2Recomp($git) {
     Ejecutar $git @("-C", $Ps2Recomp, "config", "advice.detachedHead", "false")
     Ejecutar $git @("-C", $Ps2Recomp, "fetch", "-q", "--depth", "1", "origin", $Commit)
     Ejecutar $git @("-C", $Ps2Recomp, "checkout", "-q", "-f", $Commit)
+    # Archivos nuevos que anadio una version anterior del parche.
+    Ejecutar $git @("-C", $Ps2Recomp, "clean", "-fdq", "--", "ps2xRuntime/src/lib", "ps2xRecomp", "ps2xIOP")
     Ejecutar $git @("-C", $Ps2Recomp, "apply", $Parche)
     Set-Content -Path $marca -Value $version -Encoding ASCII
 }

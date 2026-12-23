@@ -2,7 +2,7 @@
 
 Port nativo para Windows de **Dead or Alive 2 (PlayStation 2)** mediante recompilación estática con [PS2Recomp](https://github.com/ran-j/PS2Recomp).
 
-> **Estado: se puede entrar en un combate del modo Historia y golpear al rival, con personajes y escenario bien dibujados. Los scripts de Windows funcionan en una prueba automática sin el juego; falta probar el juego en un PC con Windows, su rendimiento, el sonido y el resto de modos.**
+> **Estado: se puede entrar en un combate del modo Historia y golpear al rival, con personajes y escenario bien dibujados. Ya se ha compilado y arrancado en un PC con Windows 11, con sonido; ahora se trabaja en el rendimiento. Faltan por comprobar los mandos, el guardado y el resto de modos.**
 
 Este repositorio **no incluye ningún archivo del juego** ni el código C++ generado a partir de él. Necesitas tu propia copia. Proyecto sin relación con los titulares de los derechos del juego.
 
@@ -26,7 +26,8 @@ Este repositorio **no incluye ningún archivo del juego** ni el código C++ gene
 - [x] Primera traducción del ejecutable a C++
 - [x] Compilación completa con el runtime (Linux)
 - [x] Compilación del runtime y de código de prueba con Visual Studio 2022
-- [ ] Juego completo compilado y probado en Windows
+- [x] Juego completo compilado y arrancado en Windows, con sonido
+- [ ] 60 imágenes por segundo en combate
 - [x] Arranque y primeras pantallas
 - [x] Teclado, título y menú principal
 - [x] Entrar en un combate
@@ -84,6 +85,8 @@ git apply ../doa2-recomp/patches/0001-ps2recomp-doa2.patch
 - **`sceCdGetReadPos`** en el IOP.
 - **VIF0 y VU0:** ejecución de microprogramas desde VIF0 y todos los formatos de `UNPACK`. El juego los usa para mezclar la geometría de caras y cuerpos.
 - **Instrucciones corregidas:** `vlqi`/`vsqi`/`vlqd`/`vsqd`/`vilwr`/`viswr` acceden a la memoria de la VU0, `vrsqrt` usa el numerador, y `cvt.w.s` trunca como en la PS2.
+- **Traductor de VU1 a código x86-64** (`ps2_vu_jit.cpp`, con [Xbyak](https://github.com/herumi/xbyak)): unas 50 veces más rápido que el intérprete y comprobado contra él. `PS2X_VU_JIT=0` lo desactiva.
+- **Dibujo con AVX2:** cobertura, texturas, color y mezcla de 8 en 8 píxeles.
 - **Vídeo entrelazado:** altura correcta del búfer e imagen en 4:3.
 
 En la configuración se usan además las funciones gráficas originales del disco (`sceGs*`) y se declaran 25 funciones que el juego solo alcanza mediante punteros.
