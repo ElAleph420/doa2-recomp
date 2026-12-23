@@ -85,6 +85,10 @@ git apply ../doa2-recomp/patches/0001-ps2recomp-doa2.patch
 - **`sceCdGetReadPos`** en el IOP.
 - **VIF0 y VU0:** ejecución de microprogramas desde VIF0 y todos los formatos de `UNPACK`. El juego los usa para mezclar la geometría de caras y cuerpos.
 - **Instrucciones corregidas:** `vlqi`/`vsqi`/`vlqd`/`vsqd`/`vilwr`/`viswr` acceden a la memoria de la VU0, `vrsqrt` usa el numerador, y `cvt.w.s` trunca como en la PS2.
+- **Indicadores MAC de la VU0:** el EE los lee para descartar caras ocultas (por ejemplo, la capa interior del pelo).
+- **Temporizadores antiguos del IOP** (`SetTimerMode` con manejador propio): sin ellos no sonaba ningún efecto.
+- **Mandos:** el teclado y el primer mando solo llegan al jugador 1; el segundo mando es el jugador 2.
+- **Cola de dibujo por lotes:** los triángulos se entregan al hilo de dibujo en grupos.
 - **Traductor de VU1 a código x86-64** (`ps2_vu_jit.cpp`, con [Xbyak](https://github.com/herumi/xbyak)): unas 50 veces más rápido que el intérprete y comprobado contra él. `PS2X_VU_JIT=0` lo desactiva.
 - **Dibujo con AVX2:** cobertura, texturas, color y mezcla de 8 en 8 píxeles.
 - **Vídeo entrelazado:** altura correcta del búfer e imagen en 4:3.
