@@ -94,7 +94,8 @@ git apply ../doa2-recomp/patches/0001-ps2recomp-doa2.patch
 - **Texturas a distancia:** niveles de detalle (mipmaps) elegidos por profundidad y mezclados como en la GS.
 - **Recorte de polígonos:** `VCLIP` del coprocesador devolvía los bits cambiados y estropeaba suelos, cielos y muros cercanos a la cámara. Revisadas las 597 instrucciones de COP2 distintas que usa el juego.
 - **Bloqueo en El Koku An:** faltaba un punto de entrada cuando una función queda cortada justo tras un salto.
-- **Vídeo entrelazado:** altura correcta del búfer e imagen en 4:3.
+- **Cobertura exacta:** triángulos y sprites se calculan en dieciseisavos de píxel, como la GS. Antes se perdía media línea y la barra de vida tapaba los nombres.
+- **Vídeo entrelazado:** los dos campos se unen para mostrar las 448 líneas; donde hay movimiento se interpola. Imagen en 4:3.
 
 En la configuración se usan además las funciones gráficas originales del disco (`sceGs*`) y se declaran 25 funciones que el juego solo alcanza mediante punteros.
 
