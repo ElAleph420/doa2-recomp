@@ -110,6 +110,33 @@ index 25cd85d..c04b357 100644
      void sceCdRead(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime);
      void sceCdSync(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime);
      void sceCdGetError(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime);
+diff --git a/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp b/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp
+index f42ccda..a3b36ee 100644
+--- a/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp
++++ b/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp
+@@ -4252,7 +4252,9 @@ PresentationFrame GSCpuBackend::PresentFromLocalMemory(const GSPresentationReque
+     // In interlaced field mode (SMODE2 INT=1, FFMD=0) each field reads alternate lines of the same
+     // full-height buffer and a TV shows both, so the host presents the whole buffer instead of
+     // line-doubling one field, which halved the vertical resolution.
+-    (void)smode2;
++    // In interlaced frame mode (INT=1, FFMD=1) both fields scan the same half-height buffer, so
++    // DISPLAY.DH counts twice the lines that exist in memory.
++    const bool halfHeightBuffer = smode2.interlaced && smode2.frameMode;
+     const GSFrameReg displayFrame1 = decodeDisplayFrame(request.dispfb1);
+     const GSFrameReg displayFrame2 = decodeDisplayFrame(request.dispfb2);
+     const GSDisplayReadOrigin origin1 = decodeDisplayReadOrigin(request.dispfb1);
+@@ -4260,6 +4262,11 @@ PresentationFrame GSCpuBackend::PresentFromLocalMemory(const GSPresentationReque
+     uint32_t width1 = 0u, height1 = 0u, width2 = 0u, height2 = 0u;
+     decodeDisplaySize(request.display1, width1, height1);
+     decodeDisplaySize(request.display2, width2, height2);
++    if (halfHeightBuffer)
++    {
++        height1 = std::max(1u, height1 / 2u);
++        height2 = std::max(1u, height2 / 2u);
++    }
+     const bool valid1 = pmode.enableCrt1 && hasDisplaySetup(request.display1, displayFrame1);
+     const bool valid2 = pmode.enableCrt2 && hasDisplaySetup(request.display2, displayFrame2);
+     if (!valid1 && !valid2)
 diff --git a/ps2xRuntime/src/lib/ps2_iop_host.cpp b/ps2xRuntime/src/lib/ps2_iop_host.cpp
 index 113b1b2..19a953f 100644
 --- a/ps2xRuntime/src/lib/ps2_iop_host.cpp
@@ -147,7 +174,7 @@ index ebe81e7..bb1fff6 100644
      uint64_t openHostFile(std::string_view path) override;
      bool hostFileSize(uint64_t handle, uint64_t &size) const override;
 diff --git a/ps2xRuntime/src/lib/ps2_memory.cpp b/ps2xRuntime/src/lib/ps2_memory.cpp
-index eeb72bc..bc50338 100644
+index eeb72bc..232126f 100644
 --- a/ps2xRuntime/src/lib/ps2_memory.cpp
 +++ b/ps2xRuntime/src/lib/ps2_memory.cpp
 @@ -1442,8 +1442,21 @@ bool PS2Memory::writeIORegister(uint32_t address, uint32_t value)
@@ -172,7 +199,7 @@ index eeb72bc..bc50338 100644
                          const uint32_t currentTagAddr = tagAddr;
                          const bool tagInSPR = isScratchpad(tagAddr);
                          uint32_t physTag = 0;
-@@ -1550,6 +1563,21 @@ bool PS2Memory::writeIORegister(uint32_t address, uint32_t value)
+@@ -1550,6 +1563,22 @@ bool PS2Memory::writeIORegister(uint32_t address, uint32_t value)
                              break;
                          }
  
@@ -187,14 +214,15 @@ index eeb72bc..bc50338 100644
 +                                stalled = true;
 +                                break;
 +                            }
-+                            if (ring.contains(tagAddr))
++                            // A cnt payload may cross the end of the ring, leaving the next tag well past it.
++                            if (id == 1u || ring.contains(tagAddr))
 +                                tagAddr = ring.wrap(tagAddr);
 +                        }
 +
                          if (id == 4u && hasPayload && dmaStallBlocks(channelBase, dataAddr, tagQwc))
                          {
                              // REFS reads past what the stall source has written: park on this tag until D_STADR moves.
-@@ -1561,7 +1589,16 @@ bool PS2Memory::writeIORegister(uint32_t address, uint32_t value)
+@@ -1561,7 +1590,16 @@ bool PS2Memory::writeIORegister(uint32_t address, uint32_t value)
                          if (transferTagData)
                              appendVifTagData(currentTagAddr);
  
@@ -212,7 +240,7 @@ index eeb72bc..bc50338 100644
                              appendData(dataAddr, tagQwc);
                          if (irq && tieEnabled)
                              endChain = true;
-@@ -1662,10 +1699,36 @@ bool PS2Memory::tryProcessScratchpadDma(uint32_t channelBase, uint32_t chcr)
+@@ -1662,10 +1700,36 @@ bool PS2Memory::tryProcessScratchpadDma(uint32_t channelBase, uint32_t chcr)
          return false;
      }
  
@@ -250,7 +278,7 @@ index eeb72bc..bc50338 100644
      uint32_t scratchOffset = originalSadr;
      uint32_t bytesLeft = byteCount;
      uint32_t copied = 0u;
-@@ -1697,6 +1760,29 @@ bool PS2Memory::tryProcessScratchpadDma(uint32_t channelBase, uint32_t chcr)
+@@ -1697,6 +1761,29 @@ bool PS2Memory::tryProcessScratchpadDma(uint32_t channelBase, uint32_t chcr)
      return true;
  }
  
@@ -280,3 +308,22 @@ index eeb72bc..bc50338 100644
  bool PS2Memory::dmaStallBlocks(uint32_t channelBase, uint32_t dataAddr, uint32_t qwc)
  {
      // D_CTRL.STD names the drain channel that honours D_STADR; REFS tags on it wait for the source.
+diff --git a/ps2xRuntime/src/lib/ps2_runtime.cpp b/ps2xRuntime/src/lib/ps2_runtime.cpp
+index e60e0ba..b57d366 100644
+--- a/ps2xRuntime/src/lib/ps2_runtime.cpp
++++ b/ps2xRuntime/src/lib/ps2_runtime.cpp
+@@ -2549,9 +2549,11 @@ void PS2Runtime::run()
+         const float srcHeight = static_cast<float>(std::max<uint32_t>(1u, presentHeight));
+         const float screenWidth = static_cast<float>(GetScreenWidth());
+         const float screenHeight = static_cast<float>(GetScreenHeight());
+-        const float scale = std::min(screenWidth / srcWidth, screenHeight / srcHeight);
+-        const float dstWidth = srcWidth * scale;
+-        const float dstHeight = srcHeight * scale;
++        // PS2 pixels are not square: whatever the framebuffer size (640x224 fields included), a TV
++        // stretches the picture to 4:3.
++        constexpr float kDisplayAspect = 4.0f / 3.0f;
++        const float dstWidth = std::min(screenWidth, screenHeight * kDisplayAspect);
++        const float dstHeight = dstWidth / kDisplayAspect;
+         const Rectangle srcRect{0.0f, 0.0f, srcWidth, srcHeight};
+         const Rectangle dstRect{
+             (screenWidth - dstWidth) * 0.5f,
