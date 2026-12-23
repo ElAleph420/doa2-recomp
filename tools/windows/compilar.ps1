@@ -39,7 +39,13 @@ function Sha256([string]$ruta) {
 }
 
 function BuscarHerramientas {
-    $git = Get-Command git -ErrorAction SilentlyContinue
+    $git = Get-Command git -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if (-not $git) {
+        $git = @("$env:ProgramFiles\Git\cmd\git.exe", "$env:LOCALAPPDATA\Programs\Git\cmd\git.exe") |
+            Where-Object { Test-Path $_ } | Select-Object -First 1 | ForEach-Object { Get-Command $_ }
+        # FetchContent (CMake) tambien necesita encontrarlo.
+        if ($git) { $env:PATH = "$(Split-Path $git.Source);$env:PATH" }
+    }
     if (-not $git) { Fallo "No encuentro Git. Instalalo desde https://git-scm.com/download/win y vuelve a abrir esta ventana." }
 
     $vswhere = Join-Path ${env:ProgramFiles(x86)} "Microsoft Visual Studio\Installer\vswhere.exe"

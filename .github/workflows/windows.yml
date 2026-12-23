@@ -23,10 +23,11 @@ jobs:
           New-Item -ItemType Directory -Force (Split-Path $destino) | Out-Null
           Copy-Item $env:GITHUB_WORKSPACE $destino -Recurse -Force
           python "$destino\tests\crear_elf_prueba.py"
-      - name: Compilar
+      - name: Compilar (con el PATH vacio, como en algunos equipos)
         shell: cmd
         run: |
           cd /d "%USERPROFILE%\Desktop\DOA2\doa2-recomp"
+          set PATH=C:\nada
           call COMPILAR.bat -Prueba
       - name: Repetir (debe ser rapido y no fallar)
         shell: cmd
