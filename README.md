@@ -90,6 +90,7 @@ git apply ../doa2-recomp/patches/0001-ps2recomp-doa2.patch
 - **Mandos:** el teclado y el primer mando solo llegan al jugador 1; el segundo mando es el jugador 2.
 - **Cola de dibujo por lotes:** los triángulos se entregan al hilo de dibujo en grupos.
 - **Dibujado en la tarjeta gráfica** (`gs_gpu_raster.cpp`, `gs_gpu_shaders.h`): la memoria de vídeo de la PS2 vive en la tarjeta y un programa de cálculo de OpenGL 4.5 hace las mismas operaciones, píxel a píxel, que el dibujado por procesador, con el que se compara. Si la tarjeta no puede, o con `PS2X_GS_GPU=0`, dibuja el procesador.
+- **VU1 en su propio hilo** (`ps2_graphics_stream.cpp`): lo que el juego envía a VIF1 y al GIF se procesa en otro núcleo, en orden, y el procesador emulado solo espera cuando lee un resultado. `PS2X_VU_THREAD=0` lo desactiva.
 - **Traductor de VU1 a código x86-64** (`ps2_vu_jit.cpp`, con [Xbyak](https://github.com/herumi/xbyak)): unas 50 veces más rápido que el intérprete y comprobado contra él. `PS2X_VU_JIT=0` lo desactiva.
 - **Dibujo con AVX2:** cobertura, texturas, color y mezcla de 8 en 8 píxeles.
 - **Texturas a distancia:** niveles de detalle (mipmaps) elegidos por profundidad y mezclados como en la GS.
