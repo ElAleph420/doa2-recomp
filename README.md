@@ -2,7 +2,7 @@
 
 Port nativo para Windows de **Dead or Alive 2 (PlayStation 2)** mediante recompilación estática con [PS2Recomp](https://github.com/ran-j/PS2Recomp).
 
-> **Estado: se puede entrar en un combate del modo Historia y golpear al rival, con personajes y escenario bien dibujados. Ya se ha compilado y arrancado en un PC con Windows 11, con sonido; ahora se trabaja en el rendimiento. Faltan por comprobar los mandos, el guardado y el resto de modos.**
+> **Estado: se puede entrar en un combate del modo Historia y golpear al rival, con personajes y escenario bien dibujados. Ya se ha compilado y arrancado en un PC con Windows 11, con sonido; los combates van a 60 imágenes por segundo. El guardado y los dos jugadores funcionan. Faltan por comprobar los mandos físicos y el resto de modos.**
 
 Este repositorio **no incluye ningún archivo del juego** ni el código C++ generado a partir de él. Necesitas tu propia copia. Proyecto sin relación con los titulares de los derechos del juego.
 
@@ -27,11 +27,14 @@ Este repositorio **no incluye ningún archivo del juego** ni el código C++ gene
 - [x] Compilación completa con el runtime (Linux)
 - [x] Compilación del runtime y de código de prueba con Visual Studio 2022
 - [x] Juego completo compilado y arrancado en Windows, con sonido
-- [ ] 60 imágenes por segundo en combate
+- [x] 60 imágenes por segundo en combate
 - [x] Arranque y primeras pantallas
 - [x] Teclado, título y menú principal
 - [x] Entrar en un combate
 - [x] Personajes sin deformaciones
+- [x] Guardar y cargar la partida
+- [x] Sticks y dos jugadores
+- [ ] Mandos físicos y vibración
 - [ ] Un combate local completo
 - [ ] Juego original completo
 - [ ] Modo 1440p
@@ -52,6 +55,10 @@ Necesitas Windows 10 u 11 de 64 bits, un procesador con AVX2, Git, unos 8 GB lib
 | Cuadrado, equis, círculo, triángulo | Z, X, C, V |
 | L1, R1, L2, R2 | Q, E, 1, 3 |
 | Start, Select | Intro, Mayús derecha |
+
+**Mandos.** Sirven los de Xbox y los demás que Windows reconozca como mando de juego. El primero es el jugador 1 y el segundo, el jugador 2; se pueden conectar con el juego abierto. El stick izquierdo mueve al personaje en combate, pero los menús solo responden a la cruceta. La vibración viene apagada: se activa en OPTIONS > CONTROLLER SETTING, y solo funciona con mandos compatibles con XInput (los de Xbox).
+
+**Guardar.** OPTIONS > MEMORY CARD (PS2) > SAVE DATA, y Start dos veces. Con AUTO SAVE activado (viene así) también guarda al volver al título, no al cerrar la ventana. La partida se carga sola al abrir el juego.
 
 ## Uso (desarrollo)
 
@@ -87,7 +94,8 @@ git apply ../doa2-recomp/patches/0001-ps2recomp-doa2.patch
 - **Instrucciones corregidas:** `vlqi`/`vsqi`/`vlqd`/`vsqd`/`vilwr`/`viswr` acceden a la memoria de la VU0, `vrsqrt` usa el numerador, y `cvt.w.s` trunca como en la PS2.
 - **Indicadores MAC de la VU0:** el EE los lee para descartar caras ocultas (por ejemplo, la capa interior del pelo).
 - **Temporizadores antiguos del IOP** (`SetTimerMode` con manejador propio): sin ellos no sonaba ningún efecto.
-- **Mandos:** el teclado y el primer mando solo llegan al jugador 1; el segundo mando es el jugador 2.
+- **Mandos** (`ps2_pad.cpp`): el teclado y el primer mando solo llegan al jugador 1; el segundo mando es el jugador 2. Los dispositivos que no son mandos de juego no ocupan sitio. El mando emulado arranca en modo analógico, porque en el digital el juego descarta los sticks, y las órdenes de vibración llegan a XInput.
+- **Pruebas sin manos:** `PS2X_PAD_SCRIPT=archivo` maneja el juego con órdenes de texto (`press`, `release`, `stick`, `wait`, `shot`, `port`, `quit`). `PS2X_PAD_LOG=1` y `PS2X_MC_LOG=1` anotan la vibración y la tarjeta de memoria.
 - **Cola de dibujo por lotes:** los triángulos se entregan al hilo de dibujo en grupos.
 - **Dibujado en la tarjeta gráfica** (`gs_gpu_raster.cpp`, `gs_gpu_shaders.h`): la memoria de vídeo de la PS2 vive en la tarjeta y un programa de cálculo de OpenGL 4.5 hace las mismas operaciones, píxel a píxel, que el dibujado por procesador, con el que se compara. Si la tarjeta no puede, o con `PS2X_GS_GPU=0`, dibuja el procesador.
 - **VU1 en su propio hilo** (`ps2_graphics_stream.cpp`): lo que el juego envía a VIF1 y al GIF se procesa en otro núcleo, en orden, y el procesador emulado solo espera cuando lee un resultado. `PS2X_VU_THREAD=0` lo desactiva.

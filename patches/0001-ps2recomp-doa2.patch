@@ -1680,6 +1680,31 @@ index 09f3d9c..3511b4d 100644
      size_t pullToIpu(uint8_t *destination, size_t maxQuadwords);
      bool processToScratchpadChain(uint32_t chcr);
      // DMAC stall control (D_CTRL.STS/STD, D_STADR): sources advance D_STADR, drains park on REFS tags beyond it.
+diff --git a/ps2xRuntime/include/runtime/ps2_pad_input.h b/ps2xRuntime/include/runtime/ps2_pad_input.h
+new file mode 100644
+index 0000000..ef91bb7
+--- /dev/null
++++ b/ps2xRuntime/include/runtime/ps2_pad_input.h
+@@ -0,0 +1,19 @@
++#ifndef PS2_PAD_INPUT_H
++#define PS2_PAD_INPUT_H
++
++#include <cstdint>
++
++// Host side of the two controller ports: which gamepad drives each one, its state and its motors.
++namespace ps2_pad_input
++{
++    // Called by the window thread once per picture, before it is shown.
++    // False when a test script asks to close the game.
++    bool poll(uint64_t vsyncTick);
++    // Stops the motors; the window must still exist.
++    void shutdown();
++
++    // From the game thread. smallMotor: 0 or not 0; largeMotor: 0-255.
++    void setRumble(int port, uint8_t smallMotor, uint8_t largeMotor);
++}
++
++#endif
 diff --git a/ps2xRuntime/include/runtime/ps2_vu1.h b/ps2xRuntime/include/runtime/ps2_vu1.h
 index 67c8184..62c9ceb 100644
 --- a/ps2xRuntime/include/runtime/ps2_vu1.h
@@ -1931,6 +1956,145 @@ index 25cd85d..c04b357 100644
      void sceCdRead(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime);
      void sceCdSync(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime);
      void sceCdGetError(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime);
+diff --git a/ps2xRuntime/src/lib/Kernel/Stubs/MemoryCard.cpp b/ps2xRuntime/src/lib/Kernel/Stubs/MemoryCard.cpp
+index 564d873..f9c82ad 100644
+--- a/ps2xRuntime/src/lib/Kernel/Stubs/MemoryCard.cpp
++++ b/ps2xRuntime/src/lib/Kernel/Stubs/MemoryCard.cpp
+@@ -365,6 +365,15 @@ namespace ps2_stubs
+             g_mcLastCmd = cmd;
+             g_mcLastResult = result;
+             g_mcCommandPending = true;
++            // PS2X_MC_LOG=1 prints every command that differs from the previous one.
++            static const bool log = std::getenv("PS2X_MC_LOG") != nullptr;
++            static int32_t lastLogged[2] = {0, 0};
++            if (log && (cmd != lastLogged[0] || result != lastLogged[1]))
++            {
++                std::fprintf(stderr, "[mc] command=0x%02x result=%d\n", cmd, result);
++                lastLogged[0] = cmd;
++                lastLogged[1] = result;
++            }
+         }
+ 
+         void closeMcFilesLocked()
+diff --git a/ps2xRuntime/src/lib/Kernel/Stubs/Pad.cpp b/ps2xRuntime/src/lib/Kernel/Stubs/Pad.cpp
+index b9551a3..11805d3 100644
+--- a/ps2xRuntime/src/lib/Kernel/Stubs/Pad.cpp
++++ b/ps2xRuntime/src/lib/Kernel/Stubs/Pad.cpp
+@@ -1,5 +1,6 @@
+ #include "Common.h"
+ #include "Pad.h"
++#include "runtime/ps2_pad_input.h"
+ 
+ namespace ps2_stubs
+ {
+@@ -7,6 +8,7 @@ namespace ps2_stubs
+     {
+         constexpr uint8_t kPadModeDigital = 0x41;
+         constexpr uint8_t kPadModeDualShock = 0x73;
++        constexpr uint8_t kPadModePressure = 0x79;
+         constexpr uint8_t kPadAnalogCenter = 0x80;
+         constexpr int32_t kPadTypeDigital = 4;
+         constexpr int32_t kPadTypeDualShock = 7;
+@@ -56,6 +58,8 @@ namespace ps2_stubs
+         {
+             bool open = false;
+             bool analogMode = false;  // real pads power up DIGITAL (CURID=4, mode 0x41)
++            // Which byte of scePadSetActDirect drives each motor: 0 small, 1 large, 0xFF none.
++            std::array<uint8_t, 6> actAlign{0xFFu, 0xFFu, 0xFFu, 0xFFu, 0xFFu, 0xFFu};
+             bool pressureEnabled = false;
+             bool lastUsedOverride = false;
+             bool lastUsedBackend = false;
+@@ -263,7 +267,7 @@ namespace ps2_stubs
+         void fillPadStatus(uint8_t *data, const PadInputState &state, const PadPortState &portState)
+         {
+             std::memset(data, 0, 32);
+-            data[1] = portState.analogMode ? kPadModeDualShock : kPadModeDigital;
++            data[1] = !portState.analogMode ? kPadModeDigital : portState.pressureEnabled ? kPadModePressure : kPadModeDualShock;
+             data[2] = static_cast<uint8_t>(state.buttons & 0xFFu);
+             data[3] = static_cast<uint8_t>((state.buttons >> 8) & 0xFFu);
+             data[4] = state.rx;
+@@ -279,8 +283,8 @@ namespace ps2_stubs
+             data[14] = pressureValue(state, portState, kPadBtnCross);
+             data[15] = pressureValue(state, portState, kPadBtnSquare);
+             data[16] = pressureValue(state, portState, kPadBtnL1);
+-            data[17] = pressureValue(state, portState, kPadBtnL2);
+-            data[18] = pressureValue(state, portState, kPadBtnR1);
++            data[17] = pressureValue(state, portState, kPadBtnR1);
++            data[18] = pressureValue(state, portState, kPadBtnL2);
+             data[19] = pressureValue(state, portState, kPadBtnR2);
+         }
+ 
+@@ -628,7 +632,10 @@ namespace ps2_stubs
+         }
+ 
+         portState->open = true;
+-        portState->analogMode = false;     // real pads open DIGITAL
++        // A real pad opens in digital mode and the player presses its ANALOG button. Host gamepads have no such
++        // button, and in digital mode games ignore the sticks, so the pad starts as if it had been pressed.
++        portState->analogMode = true;
++        portState->actAlign.fill(0xFFu);
+         portState->pressureEnabled = false;
+         portState->buttonMask = 0xFFFFu;
+         portState->dmaAddr = dmaAddr;
+@@ -705,15 +712,44 @@ namespace ps2_stubs
+ 
+     void scePadSetActAlign(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+     {
+-        (void)rdram;
+         (void)runtime;
++        const uint8_t *align = getConstMemPtr(rdram, getRegU32(ctx, 6));
++        std::lock_guard<std::mutex> lock(g_padStateMutex);
++        PadPortState *portState = lookupPadPortStateLocked(static_cast<int>(getRegU32(ctx, 4)),
++                                                           static_cast<int>(getRegU32(ctx, 5)));
++        if (!portState || !portState->open || !align)
++        {
++            setReturnS32(ctx, 0);
++            return;
++        }
++        std::copy_n(align, portState->actAlign.size(), portState->actAlign.begin());
+         setReturnS32(ctx, 1);
+     }
+ 
+     void scePadSetActDirect(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+     {
+-        (void)rdram;
+         (void)runtime;
++        const int port = static_cast<int>(getRegU32(ctx, 4));
++        const uint8_t *data = getConstMemPtr(rdram, getRegU32(ctx, 6));
++        uint8_t smallMotor = 0u;
++        uint8_t largeMotor = 0u;
++        {
++            std::lock_guard<std::mutex> lock(g_padStateMutex);
++            const PadPortState *portState = lookupPadPortStateLocked(port, static_cast<int>(getRegU32(ctx, 5)));
++            if (!portState || !portState->open || !data)
++            {
++                setReturnS32(ctx, 0);
++                return;
++            }
++            for (size_t i = 0; i < portState->actAlign.size(); ++i)
++            {
++                if (portState->actAlign[i] == 0u)
++                    smallMotor = data[i];
++                else if (portState->actAlign[i] == 1u)
++                    largeMotor = data[i];
++            }
++        }
++        ps2_pad_input::setRumble(port, smallMotor, largeMotor);
+         setReturnS32(ctx, 1);
+     }
+ 
+@@ -726,7 +762,10 @@ namespace ps2_stubs
+                                                            static_cast<int>(getRegU32(ctx, 5)));
+         if (portState && portState->open)
+         {
+-            portState->buttonMask = static_cast<uint16_t>(getRegU32(ctx, 6));
++            // One bit per pressure byte; all twelve is what scePadEnterPressMode asks for.
++            const uint32_t info = getRegU32(ctx, 6);
++            portState->pressureEnabled = info != 0u;
++            portState->buttonMask = (info & 0xFFFu) == 0xFFFu ? uint16_t{0xFFFFu} : static_cast<uint16_t>(info);
+             portState->reqState = 0u;
+             queueExecCmdStateLocked(*portState);
+         }
 diff --git a/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp b/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp
 index f42ccda..c4f284d 100644
 --- a/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp
@@ -6138,38 +6302,492 @@ index eeb72bc..e3542b8 100644
          const uint32_t mode = m_ioRegisters.count(0x10003010u) ? m_ioRegisters[0x10003010u] : 0u;
          const uint32_t ctrl = m_ioRegisters.count(0x10003000u) ? m_ioRegisters[0x10003000u] : 0u;
 diff --git a/ps2xRuntime/src/lib/ps2_pad.cpp b/ps2xRuntime/src/lib/ps2_pad.cpp
-index 8590f14..11a5d0c 100644
+index 8590f14..0e26228 100644
 --- a/ps2xRuntime/src/lib/ps2_pad.cpp
 +++ b/ps2xRuntime/src/lib/ps2_pad.cpp
-@@ -25,7 +25,7 @@ namespace
+@@ -1,6 +1,37 @@
+ #include "runtime/ps2_pad.h"
++#include "runtime/ps2_pad_input.h"
+ #include "ps2_host_backend.h"
++#include <algorithm>
++#include <array>
++#include <atomic>
++#include <cmath>
++#include <cstdio>
++#include <cstdlib>
+ #include <cstring>
++#include <fstream>
++#include <sstream>
++#include <string>
++
++// raylib carries GLFW inside but not its header. Its own gamepad functions only reach the first four devices and
++// do not tell a gamepad from a steering wheel or a virtual joystick.
++extern "C"
++{
++    struct Ps2xGlfwGamepadState
++    {
++        unsigned char buttons[15];
++        float axes[6];
++    };
++    int glfwJoystickIsGamepad(int jid);
++    int glfwGetGamepadState(int jid, Ps2xGlfwGamepadState *state);
++    const char *glfwGetGamepadName(int jid);
++    const char *glfwGetJoystickGUID(int jid);
++    void rlDrawRenderBatchActive(void);
++#if defined(_WIN32)
++    // <windows.h> clashes with raylib.
++    __declspec(dllimport) void *__stdcall LoadLibraryA(const char *name);
++    __declspec(dllimport) void *__stdcall GetProcAddress(void *module, const char *name);
++#endif
++}
+ 
+ namespace
+ {
+@@ -23,9 +54,373 @@ namespace
+     constexpr uint16_t PAD_L1 = 0x0400u;
+     constexpr uint16_t PAD_R2 = 0x0200u;
      constexpr uint16_t PAD_L2 = 0x0100u;
++
++    constexpr int kPorts = 2;
++    constexpr int kMaxJoysticks = 16;
++
++    struct PortInput
++    {
++        uint16_t pressed = 0u;
++        uint8_t lx = kPadStickCenter;
++        uint8_t ly = kPadStickCenter;
++        uint8_t rx = kPadStickCenter;
++        uint8_t ry = kPadStickCenter;
++    };
++
++    uint64_t pack(const PortInput &in)
++    {
++        return in.pressed | (uint64_t{in.lx} << 16) | (uint64_t{in.ly} << 24) | (uint64_t{in.rx} << 32) |
++               (uint64_t{in.ry} << 40);
++    }
++
++    PortInput unpack(uint64_t v)
++    {
++        PortInput in;
++        in.pressed = static_cast<uint16_t>(v);
++        in.lx = static_cast<uint8_t>(v >> 16);
++        in.ly = static_cast<uint8_t>(v >> 24);
++        in.rx = static_cast<uint8_t>(v >> 32);
++        in.ry = static_cast<uint8_t>(v >> 40);
++        return in;
++    }
++
++    // Written by the window thread, read by the game thread.
++    std::array<std::atomic<uint64_t>, kPorts> g_input{pack(PortInput{}), pack(PortInput{})};
++    // Written by the game thread, read by the window thread. Large motor in the low byte, small one above.
++    std::array<std::atomic<uint16_t>, kPorts> g_rumble{};
++
++    uint8_t axisToByte(float v)
++    {
++        return static_cast<uint8_t>(std::clamp(std::lround(128.0f + v * 127.0f), 0l, 255l));
++    }
++
++    // A DualShock 2 stick nearly reaches both ends of both axes in a diagonal, and the game's thresholds count on
++    // it. Current sticks stop at a circle, so the circle is stretched to the square.
++    void stickToBytes(float x, float y, uint8_t &outX, uint8_t &outY)
++    {
++        const float largest = std::max(std::fabs(x), std::fabs(y));
++        const float scale = largest > 0.0f ? std::sqrt(x * x + y * y) / largest : 1.0f;
++        outX = axisToByte(std::clamp(x * scale, -1.0f, 1.0f));
++        outY = axisToByte(std::clamp(y * scale, -1.0f, 1.0f));
++    }
++
++    PortInput fromGamepad(const Ps2xGlfwGamepadState &state)
++    {
++        // GLFW order: A B X Y, bumpers, back, start, guide, thumbs, d-pad (up, right, down, left).
++        static constexpr uint16_t kButtons[15] = {
++            PAD_CROSS, PAD_CIRCLE, PAD_SQUARE, PAD_TRIANGLE, PAD_L1, PAD_R1, PAD_SELECT, PAD_START,
++            0u, PAD_L3, PAD_R3, PAD_UP, PAD_RIGHT, PAD_DOWN, PAD_LEFT};
++        // Triggers rest at -1: a quarter of the way presses.
++        constexpr float kTriggerThreshold = -0.5f;
++
++        PortInput in;
++        for (int i = 0; i < 15; ++i)
++        {
++            if (state.buttons[i])
++                in.pressed |= kButtons[i];
++        }
++        if (state.axes[4] > kTriggerThreshold)
++            in.pressed |= PAD_L2;
++        if (state.axes[5] > kTriggerThreshold)
++            in.pressed |= PAD_R2;
++        stickToBytes(state.axes[0], state.axes[1], in.lx, in.ly);
++        stickToBytes(state.axes[2], state.axes[3], in.rx, in.ry);
++        return in;
++    }
++
++    // Motors of XInput controllers, the only ones Windows drives without a driver of our own.
++    class XInputMotors
++    {
++    public:
++        // The XInput number of a GLFW gamepad, or -1.
++        int find(int jid)
++        {
++#if defined(_WIN32)
++            if (!isXInput(jid) || !load())
++                return -1;
++            // GLFW does not tell the number, but adds the controllers in order.
++            int position = 0;
++            for (int i = 0; i < jid; ++i)
++                position += isXInput(i) ? 1 : 0;
++            for (uint32_t user = 0; user < 4u; ++user)
++            {
++                uint8_t state[16]{};
++                if (m_getState(user, state) == 0u && position-- == 0)
++                    return static_cast<int>(user);
++            }
++#else
++            (void)jid;
++#endif
++            return -1;
++        }
++
++        void set(int user, uint16_t motors)
++        {
++#if defined(_WIN32)
++            if (user < 0 || !load())
++                return;
++            uint16_t speed[2] = {static_cast<uint16_t>((motors & 0xFFu) * 257u),
++                                 static_cast<uint16_t>((motors >> 8) ? 0xFFFFu : 0u)};
++            m_setState(static_cast<uint32_t>(user), speed);
++#else
++            (void)user;
++            (void)motors;
++#endif
++        }
++
++    private:
++#if defined(_WIN32)
++        static bool isXInput(int jid)
++        {
++            // GLFW builds the identifier of these devices from the text "xinput".
++            const char *guid = glfwJoystickIsGamepad(jid) ? glfwGetJoystickGUID(jid) : nullptr;
++            return guid && std::strncmp(guid, "78696e707574", 12) == 0;
++        }
++
++        bool load()
++        {
++            if (!m_tried)
++            {
++                m_tried = true;
++                if (void *module = LoadLibraryA("xinput1_4.dll"))
++                {
++                    m_getState = reinterpret_cast<Call>(GetProcAddress(module, "XInputGetState"));
++                    m_setState = reinterpret_cast<Call>(GetProcAddress(module, "XInputSetState"));
++                }
++            }
++            return m_getState && m_setState;
++        }
++
++        using Call = uint32_t(__stdcall *)(uint32_t, void *);
++        bool m_tried = false;
++        Call m_getState = nullptr;
++        Call m_setState = nullptr;
++#endif
++    };
++
++    struct PortDevice
++    {
++        int jid = -1;
++        int motorUser = -1;
++        uint16_t motors = 0u;
++    };
++
++    std::array<PortDevice, kPorts> g_devices{};
++    XInputMotors g_motors;
++
++    // A gamepad keeps its player until it is unplugged; a new one goes to the first player without any.
++    void assignGamepads()
++    {
++        for (int port = 0; port < kPorts; ++port)
++        {
++            PortDevice &device = g_devices[port];
++            if (device.jid >= 0 && !glfwJoystickIsGamepad(device.jid))
++            {
++                std::fprintf(stderr, "[pad] player %d: gamepad unplugged\n", port + 1);
++                device = PortDevice{};
++            }
++        }
++        for (int jid = 0; jid < kMaxJoysticks; ++jid)
++        {
++            if (!glfwJoystickIsGamepad(jid) ||
++                std::any_of(g_devices.begin(), g_devices.end(), [jid](const PortDevice &d) { return d.jid == jid; }))
++                continue;
++            for (int port = 0; port < kPorts; ++port)
++            {
++                PortDevice &device = g_devices[port];
++                if (device.jid >= 0)
++                    continue;
++                device.jid = jid;
++                device.motorUser = g_motors.find(jid);
++                const char *name = glfwGetGamepadName(jid);
++                std::fprintf(stderr, "[pad] player %d: %s, vibration %s\n", port + 1, name ? name : "gamepad",
++                             device.motorUser >= 0 ? "yes" : "no");
++                break;
++            }
++        }
++    }
++
++    // PS2X_PAD_SCRIPT=file plays the game without hands, for tests. One command per line, and lines added while
++    // the game runs are followed: "port N", "press NAME...", "stick LX LY" and "rstick RX RY" (-1 to 1) stay
++    // until changed, "release", "wait VBLANKS", "shot FILE.png", "quit".
++    const char *padScriptPath()
++    {
++        static const char *const path = std::getenv("PS2X_PAD_SCRIPT");
++        return path;
++    }
++
++    class Script
++    {
++    public:
++        explicit Script(const char *path) : m_path(path) {}
++
++        void step(uint64_t tick)
++        {
++            if (!m_started)
++            {
++                m_started = true;
++                m_resumeTick = tick;
++            }
++            std::string line;
++            while (tick >= m_resumeTick)
++            {
++                if (!nextLine(line))
++                {
++                    // Waits count from the moment the next line appears.
++                    m_resumeTick = tick;
++                    break;
++                }
++                run(line);
++            }
++        }
++
++        const PortInput &input(int port) const { return m_input[port]; }
++
++    private:
++        bool nextLine(std::string &line)
++        {
++            std::ifstream file(m_path, std::ios::binary);
++            file.seekg(m_offset);
++            // A line still being written has no end yet.
++            if (!file || !std::getline(file, line) || file.eof())
++                return false;
++            m_offset = file.tellg();
++            if (!line.empty() && line.back() == '\r')
++                line.pop_back();
++            return true;
++        }
++
++        void run(const std::string &line)
++        {
++            std::istringstream words(line);
++            std::string command;
++            if (!(words >> command) || command[0] == '#')
++                return;
++            PortInput &in = m_input[m_port];
++            if (command == "port")
++            {
++                int port = 1;
++                words >> port;
++                m_port = std::clamp(port, 1, kPorts) - 1;
++            }
++            else if (command == "press")
++            {
++                std::string name;
++                while (words >> name)
++                    in.pressed |= buttonByName(name);
++            }
++            else if (command == "stick" || command == "rstick")
++            {
++                float x = 0.0f, y = 0.0f;
++                words >> x >> y;
++                if (command == "stick")
++                    stickToBytes(x, y, in.lx, in.ly);
++                else
++                    stickToBytes(x, y, in.rx, in.ry);
++            }
++            else if (command == "release")
++                in = PortInput{};
++            else if (command == "wait")
++            {
++                uint64_t ticks = 0u;
++                words >> ticks;
++                m_resumeTick += ticks;
++            }
++            else if (command == "shot")
++            {
++                std::string path;
++                std::getline(words >> std::ws, path);
++                rlDrawRenderBatchActive();
++                Image image = LoadImageFromScreen();
++                ExportImage(image, path.c_str());
++                UnloadImage(image);
++            }
++            else if (command == "quit")
++                m_quit = true;
++            else
++                std::fprintf(stderr, "[pad] unknown command: %s\n", line.c_str());
++        }
++
++        static uint16_t buttonByName(const std::string &name)
++        {
++            static constexpr struct
++            {
++                const char *name;
++                uint16_t mask;
++            } kNames[] = {{"up", PAD_UP}, {"down", PAD_DOWN}, {"left", PAD_LEFT}, {"right", PAD_RIGHT},
++                          {"cross", PAD_CROSS}, {"circle", PAD_CIRCLE}, {"square", PAD_SQUARE},
++                          {"triangle", PAD_TRIANGLE}, {"l1", PAD_L1}, {"r1", PAD_R1}, {"l2", PAD_L2},
++                          {"r2", PAD_R2}, {"l3", PAD_L3}, {"r3", PAD_R3}, {"start", PAD_START},
++                          {"select", PAD_SELECT}};
++            for (const auto &entry : kNames)
++            {
++                if (name == entry.name)
++                    return entry.mask;
++            }
++            std::fprintf(stderr, "[pad] unknown button: %s\n", name.c_str());
++            return 0u;
++        }
++
++        std::string m_path;
++        std::streamoff m_offset = 0;
++        uint64_t m_resumeTick = 0u;
++        bool m_started = false;
++        int m_port = 0;
++        std::array<PortInput, kPorts> m_input{};
++
++    public:
++        bool m_quit = false;
++    };
++}
++
++bool ps2_pad_input::poll(uint64_t vsyncTick)
++{
++    const char *const scriptPath = padScriptPath();
++    static Script script(scriptPath ? scriptPath : "");
++    if (scriptPath)
++        script.step(vsyncTick);
++
++    assignGamepads();
++    for (int port = 0; port < kPorts; ++port)
++    {
++        PortDevice &device = g_devices[port];
++        PortInput input;
++        Ps2xGlfwGamepadState state{};
++        if (scriptPath)
++            input = script.input(port);
++        else if (device.jid >= 0 && glfwGetGamepadState(device.jid, &state))
++            input = fromGamepad(state);
++        g_input[port].store(pack(input), std::memory_order_relaxed);
++
++        // The motors keep their speed until told otherwise, so they stop while the player is in another window.
++        const uint16_t motors = IsWindowFocused() ? g_rumble[port].load(std::memory_order_relaxed) : uint16_t{0};
++        if (motors != device.motors)
++        {
++            device.motors = motors;
++            g_motors.set(device.motorUser, motors);
++        }
++    }
++    return !script.m_quit;
  }
  
 -bool PSPadBackend::readState(int /*port*/, int /*slot*/, uint8_t *data, size_t size)
++void ps2_pad_input::shutdown()
++{
++    for (PortDevice &device : g_devices)
++        g_motors.set(device.motorUser, 0u);
++}
++
++void ps2_pad_input::setRumble(int port, uint8_t smallMotor, uint8_t largeMotor)
++{
++    if (port < 0 || port >= kPorts)
++        return;
++    const uint16_t motors = static_cast<uint16_t>((smallMotor ? 0x100u : 0u) | largeMotor);
++    const uint16_t before = g_rumble[port].exchange(motors, std::memory_order_relaxed);
++    static const bool log = std::getenv("PS2X_PAD_LOG") != nullptr;
++    if (log && before != motors)
++        std::fprintf(stderr, "[pad] player %d: motors small=%d large=%d\n", port + 1, smallMotor ? 1 : 0, largeMotor);
++}
++
 +bool PSPadBackend::readState(int port, int slot, uint8_t *data, size_t size)
  {
      if (!data || size < 32)
          return false;
-@@ -38,8 +38,10 @@ bool PSPadBackend::readState(int /*port*/, int /*slot*/, uint8_t *data, size_t s
+@@ -33,90 +428,55 @@ bool PSPadBackend::readState(int /*port*/, int /*slot*/, uint8_t *data, size_t s
+     std::memset(data, 0, 32);
+     data[0] = 0x01;
+     data[1] = kPadAnalogMarker;
+-    data[2] = 0xFF;
+-    data[3] = 0xFF;
      data[4] = data[5] = data[6] = data[7] = kPadStickCenter;
  
      uint16_t btns = 0xFFFFu;
 -    constexpr int kGamepad = 0;
 -    const bool useGamepad = IsGamepadAvailable(kGamepad);
-+    // Without a second gamepad the second player's pad is connected but idle; the first player's input must
-+    // not reach both ports.
-+    const int kGamepad = port;
-+    const bool useGamepad = slot == 0 && port >= 0 && IsGamepadAvailable(kGamepad);
      auto clearBit = [&btns](uint16_t mask)
      { btns &= ~mask; };
  
-@@ -87,36 +89,38 @@ bool PSPadBackend::readState(int /*port*/, int /*slot*/, uint8_t *data, size_t s
-         data[4] = static_cast<uint8_t>(128 + rx * 127);
-         data[5] = static_cast<uint8_t>(128 + ry * 127);
+-    if (useGamepad)
++    // Without a second gamepad the second player's pad is connected but idle; the first player's input must
++    // not reach both ports.
++    if (slot == 0 && port >= 0 && port < kPorts)
+     {
+-        if (IsGamepadButtonDown(kGamepad, GAMEPAD_BUTTON_LEFT_FACE_UP))
+-            clearBit(PAD_UP);
+-        if (IsGamepadButtonDown(kGamepad, GAMEPAD_BUTTON_LEFT_FACE_DOWN))
+-            clearBit(PAD_DOWN);
+-        if (IsGamepadButtonDown(kGamepad, GAMEPAD_BUTTON_LEFT_FACE_LEFT))
+-            clearBit(PAD_LEFT);
+-        if (IsGamepadButtonDown(kGamepad, GAMEPAD_BUTTON_LEFT_FACE_RIGHT))
+-            clearBit(PAD_RIGHT);
+-        if (IsGamepadButtonDown(kGamepad, GAMEPAD_BUTTON_RIGHT_FACE_DOWN))
+-            clearBit(PAD_CROSS);
+-        if (IsGamepadButtonDown(kGamepad, GAMEPAD_BUTTON_RIGHT_FACE_RIGHT))
+-            clearBit(PAD_CIRCLE);
+-        if (IsGamepadButtonDown(kGamepad, GAMEPAD_BUTTON_RIGHT_FACE_LEFT))
+-            clearBit(PAD_SQUARE);
+-        if (IsGamepadButtonDown(kGamepad, GAMEPAD_BUTTON_RIGHT_FACE_UP))
+-            clearBit(PAD_TRIANGLE);
+-        if (IsGamepadButtonDown(kGamepad, GAMEPAD_BUTTON_LEFT_TRIGGER_1))
+-            clearBit(PAD_L1);
+-        if (IsGamepadButtonDown(kGamepad, GAMEPAD_BUTTON_RIGHT_TRIGGER_1))
+-            clearBit(PAD_R1);
+-        if (IsGamepadButtonDown(kGamepad, GAMEPAD_BUTTON_LEFT_TRIGGER_2))
+-            clearBit(PAD_L2);
+-        if (IsGamepadButtonDown(kGamepad, GAMEPAD_BUTTON_RIGHT_TRIGGER_2))
+-            clearBit(PAD_R2);
+-        if (IsGamepadButtonDown(kGamepad, GAMEPAD_BUTTON_MIDDLE_RIGHT))
+-            clearBit(PAD_START);
+-        if (IsGamepadButtonDown(kGamepad, GAMEPAD_BUTTON_MIDDLE_LEFT))
+-            clearBit(PAD_SELECT);
+-        if (IsGamepadButtonDown(kGamepad, GAMEPAD_BUTTON_LEFT_THUMB))
+-            clearBit(PAD_L3);
+-        if (IsGamepadButtonDown(kGamepad, GAMEPAD_BUTTON_RIGHT_THUMB))
+-            clearBit(PAD_R3);
+-
+-        float lx = GetGamepadAxisMovement(kGamepad, GAMEPAD_AXIS_LEFT_X);
+-        float ly = GetGamepadAxisMovement(kGamepad, GAMEPAD_AXIS_LEFT_Y);
+-        float rx = GetGamepadAxisMovement(kGamepad, GAMEPAD_AXIS_RIGHT_X);
+-        float ry = GetGamepadAxisMovement(kGamepad, GAMEPAD_AXIS_RIGHT_Y);
+-        data[6] = static_cast<uint8_t>(128 + lx * 127);
+-        data[7] = static_cast<uint8_t>(128 + ly * 127);
+-        data[4] = static_cast<uint8_t>(128 + rx * 127);
+-        data[5] = static_cast<uint8_t>(128 + ry * 127);
++        const PortInput input = unpack(g_input[port].load(std::memory_order_relaxed));
++        clearBit(input.pressed);
++        data[4] = input.rx;
++        data[5] = input.ry;
++        data[6] = input.lx;
++        data[7] = input.ly;
      }
 -    else
 +
-+    if (port == 0 && slot == 0)
++    if (port == 0 && slot == 0 && !padScriptPath())
      {
 -        if (IsKeyDown(KEY_UP) || IsKeyDown(KEY_W))
 -            clearBit(PAD_UP);
@@ -6199,7 +6817,7 @@ index 8590f14..11a5d0c 100644
 -            clearBit(PAD_START);
 -        if (IsKeyDown(KEY_TAB))
 -            clearBit(PAD_SELECT);
-+        // The keyboard always works for the first player, next to a gamepad or without one.
++        // The keyboard always works for the first player, next to a gamepad or without one. A test script plays alone.
 +        const auto key = [&](int code, uint16_t mask)
 +        {
 +            if (IsKeyDown(code))
@@ -6232,10 +6850,18 @@ index 8590f14..11a5d0c 100644
  
      data[2] = static_cast<uint8_t>(btns & 0xFF);
 diff --git a/ps2xRuntime/src/lib/ps2_runtime.cpp b/ps2xRuntime/src/lib/ps2_runtime.cpp
-index e60e0ba..e5604a7 100644
+index e60e0ba..4e37231 100644
 --- a/ps2xRuntime/src/lib/ps2_runtime.cpp
 +++ b/ps2xRuntime/src/lib/ps2_runtime.cpp
-@@ -400,6 +400,10 @@ static void UploadFrame(Texture2D &tex, PS2Runtime *rt, uint32_t &outWidth, uint
+@@ -14,6 +14,7 @@
+ #include "ps2_host_backend.h"
+ #include "ps2_iop_host.h"
+ #include "ps2_audio_stream.h"
++#include "runtime/ps2_pad_input.h"
+ #include "ps2x/iop/iop_subsystem.h"
+ 
+ #include <iostream>
+@@ -400,6 +401,10 @@ static void UploadFrame(Texture2D &tex, PS2Runtime *rt, uint32_t &outWidth, uint
      static uint64_t s_lastBlackTick = 0u;
      static uint32_t s_lastBlackDisplayFbp = 0u;
      static uint32_t s_lastBlackSourceFbp = 0u;
@@ -6246,7 +6872,7 @@ index e60e0ba..e5604a7 100644
      {
          if (s_perfLog)
          {
-@@ -409,6 +413,7 @@ static void UploadFrame(Texture2D &tex, PS2Runtime *rt, uint32_t &outWidth, uint
+@@ -409,6 +414,7 @@ static void UploadFrame(Texture2D &tex, PS2Runtime *rt, uint32_t &outWidth, uint
              static uint64_t s_lastUnderruns = 0u;
              static uint64_t s_lastAudioDrops = 0u;
              static uint64_t s_lastPushed = 0u;
@@ -6254,7 +6880,7 @@ index e60e0ba..e5604a7 100644
              ++s_hostFrames;
              const auto now = std::chrono::steady_clock::now();
              const double elapsed = std::chrono::duration<double>(now - s_lastReport).count();
-@@ -418,10 +423,13 @@ static void UploadFrame(Texture2D &tex, PS2Runtime *rt, uint32_t &outWidth, uint
+@@ -418,10 +424,13 @@ static void UploadFrame(Texture2D &tex, PS2Runtime *rt, uint32_t &outWidth, uint
                  const uint64_t audioDrops = spu2AudioLatencyDroppedFrames();
                  const uint64_t pushed = spu2AudioPushedFrames();
                  std::fprintf(stderr,
@@ -6269,7 +6895,7 @@ index e60e0ba..e5604a7 100644
                               s_blackFrames,
                               static_cast<unsigned long long>(s_lastBlackTick),
                               s_lastBlackDisplayFbp,
-@@ -431,7 +439,10 @@ static void UploadFrame(Texture2D &tex, PS2Runtime *rt, uint32_t &outWidth, uint
+@@ -431,7 +440,10 @@ static void UploadFrame(Texture2D &tex, PS2Runtime *rt, uint32_t &outWidth, uint
                               static_cast<unsigned long long>(audioDrops - s_lastAudioDrops));
                  s_lastReport = now;
                  s_lastTick = currentTick;
@@ -6280,7 +6906,7 @@ index e60e0ba..e5604a7 100644
                  s_blackFrames = 0u;
                  s_lastUnderruns = underruns;
                  s_lastAudioDrops = audioDrops;
-@@ -439,9 +450,23 @@ static void UploadFrame(Texture2D &tex, PS2Runtime *rt, uint32_t &outWidth, uint
+@@ -439,9 +451,23 @@ static void UploadFrame(Texture2D &tex, PS2Runtime *rt, uint32_t &outWidth, uint
              }
          }
      }
@@ -6305,7 +6931,7 @@ index e60e0ba..e5604a7 100644
          rt->gs().latchHostPresentationFrame();
          s_lastPresentationTick = currentTick;
          s_hasLatchedInitialFrame = true;
-@@ -752,42 +777,50 @@ bool PS2Runtime::syncCoreSubsystems()
+@@ -752,42 +778,50 @@ bool PS2Runtime::syncCoreSubsystems()
      m_gifArbiter.setProcessPacketFn([this](const uint8_t *data, uint32_t size)
                                      { m_gs.processGIFPacket(data, size); });
      m_memory.setGifArbiter(&m_gifArbiter);
@@ -6380,7 +7006,7 @@ index e60e0ba..e5604a7 100644
      resetIop();
      m_vu0.reset();
      m_vu1.reset();
-@@ -1445,14 +1478,16 @@ bool PS2Runtime::dispatchGuestBranch(uint8_t *rdram,
+@@ -1445,14 +1479,16 @@ bool PS2Runtime::dispatchGuestBranch(uint8_t *rdram,
      // Every inter-function transfer is also a deterministic EE safe point.
      // Backward edges inside generated functions use eeCheckpointDue(), while
      // this charge bounds straight-line call chains that have no local loop.
@@ -6399,7 +7025,7 @@ index e60e0ba..e5604a7 100644
          {
              reportMissingFunction(rdram, ctx, targetPc, sourcePc, kind, debugName);
          }
-@@ -1461,7 +1496,7 @@ bool PS2Runtime::dispatchGuestBranch(uint8_t *rdram,
+@@ -1461,7 +1497,7 @@ bool PS2Runtime::dispatchGuestBranch(uint8_t *rdram,
          return false;
      }
  
@@ -6408,7 +7034,7 @@ index e60e0ba..e5604a7 100644
      {
          reportMissingFunction(rdram, ctx, targetPc, sourcePc, kind, debugName);
  
-@@ -1483,7 +1518,7 @@ bool PS2Runtime::dispatchGuestBranch(uint8_t *rdram,
+@@ -1483,7 +1519,7 @@ bool PS2Runtime::dispatchGuestBranch(uint8_t *rdram,
          return false;
      }
  
@@ -6417,7 +7043,7 @@ index e60e0ba..e5604a7 100644
      const uint32_t entryPc = ctx->pc;
      targetFn(rdram, ctx, this);
  
-@@ -1574,6 +1609,8 @@ void PS2Runtime::handleBreak(uint8_t *rdram, R5900Context *ctx)
+@@ -1574,6 +1610,8 @@ void PS2Runtime::handleBreak(uint8_t *rdram, R5900Context *ctx)
  
  void PS2Runtime::drainCompletedDmacHandlers(uint8_t *rdram)
  {
@@ -6426,7 +7052,7 @@ index e60e0ba..e5604a7 100644
      for (uint32_t cause : m_memory.consumeCompletedDmacCauses())
      {
          ps2_syscalls::dispatchDmacHandlersForCause(rdram, this, cause);
-@@ -2252,6 +2289,116 @@ void PS2Runtime::Store128(uint8_t *rdram, R5900Context *ctx, uint32_t vaddr, __m
+@@ -2252,6 +2290,116 @@ void PS2Runtime::Store128(uint8_t *rdram, R5900Context *ctx, uint32_t vaddr, __m
      }
  }
  
@@ -6543,7 +7169,7 @@ index e60e0ba..e5604a7 100644
  void PS2Runtime::kickGifDmaChainFromMMIO(uint8_t *rdram,
                                           R5900Context *ctx,
                                           uint32_t dPcrValue,
-@@ -2315,9 +2462,9 @@ void PS2Runtime::postEeEvent(EeEvent event)
+@@ -2315,9 +2463,9 @@ void PS2Runtime::postEeEvent(EeEvent event)
      m_eeScheduler->postEvent(event);
  }
  
@@ -6555,7 +7181,7 @@ index e60e0ba..e5604a7 100644
  }
  
  [[noreturn]] void PS2Runtime::eeWaitVSyncTicks(uint32_t ticks, uint32_t resumePc)
-@@ -2477,12 +2624,22 @@ void PS2Runtime::run()
+@@ -2477,12 +2625,22 @@ void PS2Runtime::run()
          if (!asyncSetting || asyncSetting[0] != '0')
          {
              auto backend = std::make_unique<GSCpuBackend>();
@@ -6579,7 +7205,7 @@ index e60e0ba..e5604a7 100644
      std::thread gameThread([&]()
                             {
          ThreadNaming::SetCurrentThreadName("GameThread");
-@@ -2504,6 +2661,9 @@ void PS2Runtime::run()
+@@ -2504,6 +2662,9 @@ void PS2Runtime::run()
          }
          gameThreadFinished.store(true, std::memory_order_release); });
  
@@ -6589,7 +7215,7 @@ index e60e0ba..e5604a7 100644
      uint64_t tick = 0;
      while (!isStopRequested() && !gameThreadFinished.load(std::memory_order_acquire))
      {
-@@ -2541,6 +2701,8 @@ void PS2Runtime::run()
+@@ -2541,6 +2702,8 @@ void PS2Runtime::run()
          });
          uint32_t presentWidth = FB_WIDTH;
          uint32_t presentHeight = DEFAULT_DISPLAY_HEIGHT;
@@ -6598,7 +7224,7 @@ index e60e0ba..e5604a7 100644
          UploadFrame(frameTex, this, presentWidth, presentHeight);
  
          BeginDrawing();
-@@ -2549,9 +2711,11 @@ void PS2Runtime::run()
+@@ -2549,9 +2712,11 @@ void PS2Runtime::run()
          const float srcHeight = static_cast<float>(std::max<uint32_t>(1u, presentHeight));
          const float screenWidth = static_cast<float>(GetScreenWidth());
          const float screenHeight = static_cast<float>(GetScreenHeight());
@@ -6613,7 +7239,25 @@ index e60e0ba..e5604a7 100644
          const Rectangle srcRect{0.0f, 0.0f, srcWidth, srcHeight};
          const Rectangle dstRect{
              (screenWidth - dstWidth) * 0.5f,
-@@ -2578,6 +2742,9 @@ void PS2Runtime::run()
+@@ -2563,9 +2728,10 @@ void PS2Runtime::run()
+         {
+             m_debugUiDrawCallback(*this, m_debugUiUserData);
+         }
++        const bool scriptRunning = ps2_pad_input::poll(m_eeScheduler->currentVSyncTick());
+         EndDrawing();
+ 
+-        if (WindowShouldClose())
++        if (WindowShouldClose() || !scriptRunning)
+         {
+             RUNTIME_LOG("[run] window close requested, breaking out of loop");
+             requestStop();
+@@ -2573,11 +2739,15 @@ void PS2Runtime::run()
+         }
+     }
+ 
++    ps2_pad_input::shutdown();
+     requestStop();
+     if (gameThread.joinable())
      {
          gameThread.join();
      }
