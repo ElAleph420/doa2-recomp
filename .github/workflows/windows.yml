@@ -34,6 +34,12 @@ jobs:
         run: |
           cd /d "%USERPROFILE%\Desktop\DOA2\doa2-recomp"
           call COMPILAR.bat -Prueba
+      - name: Actualizar desde una version anterior
+        shell: cmd
+        run: |
+          cd /d "%USERPROFILE%\Desktop\DOA2\doa2-recomp"
+          echo version anterior> third_party\PS2Recomp\.doa2-parche
+          call COMPILAR.bat -Prueba
       - name: Comparar el traductor de VU1 con el interprete
         shell: cmd
         run: |
